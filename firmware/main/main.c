@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "oregon_v3.h"
 
 #define MISO_PIN 13
 #define MOSI_PIN 12
@@ -16,8 +17,7 @@
 #define CS_PIN   10
 #define GD0_PIN  8
 
-// Trial values: verify the module crystal and transmitter settings before relying on captures.
-// "433 MHz" often refers to 433.92 MHz; 433.000 MHz is a different channel.
+// The radio's ~4.8 kBaud setting is not the measured Oregon v3 bit rate (~1.024 kbit/s).
 #define RADIO_XOSC_HZ 26000000U
 #define RADIO_CENTER_HZ 433920000U
 #define RADIO_MDMCFG4 0x47 // 406.25 kHz RX bandwidth, data-rate exponent 7 (26 MHz XOSC)
@@ -25,16 +25,21 @@
 
 #define RMT_RESOLUTION_HZ 1000000
 #define RMT_IDLE_TIMEOUT_NS 10000000
+
 #define CAPTURE_SYMBOLS 1024
+#define CAPTURE_PULSES (2 * CAPTURE_SYMBOLS)
+#define MAX_DECODED_PACKETS 8
 
 
 /**
  * @brief Read one CC1101 status register over SPI and print the SPI exchange.
- * @param[in] radio SPI device handle for the radio.
- * @param[in] address Status-register address (without SPI read/burst bits).
+ * @param[in] radio - SPI device handle for the radio.
+ * @param[in] address - Status-register address (without SPI read/burst bits).
  * @return Register value; SPI failures abort via ESP_ERROR_CHECK.
  */
-static uint8_t read_status_register(spi_device_handle_t radio, uint8_t address)
+static uint8_t read_status_register(
+    spi_device_handle_t radio,
+    uint8_t address)
 {
     spi_transaction_t transaction = {
         .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA,
@@ -59,7 +64,9 @@ static uint8_t read_status_register(spi_device_handle_t radio, uint8_t address)
  * @return ESP-IDF SPI result, not the CC1101 chip-status byte.
  */
 static esp_err_t write_config_register(
-    spi_device_handle_t radio, uint8_t address, uint8_t value)
+    spi_device_handle_t radio,
+    uint8_t address,
+    uint8_t value)
 {
     spi_transaction_t transaction = {
         .flags = SPI_TRANS_USE_TXDATA,
@@ -100,16 +107,13 @@ static spi_device_handle_t configure_spi(void)
 
 
 /**
- * @brief Set trial RF settings and route asynchronous ASK/OOK data to GDO0.
- * @note Assumes a 26 MHz radio crystal and an approximately 433.92 MHz ASK/OOK
- *       transmitter at 4.8 kBaud. This function does not enter RX.
+ * @brief Set RF settings and route asynchronous ASK/OOK data to GDO0.
  * @param[in] radio SPI device handle for the radio.
  */
 static void configure_cc1101(spi_device_handle_t radio)
 {
     // Datasheet section 21: carrier = XOSC * FREQ / 2^16, with CHANNR = 0.
-    uint32_t freq_word = ((uint64_t)RADIO_CENTER_HZ * 65536U + RADIO_XOSC_HZ / 2U) /
-                         RADIO_XOSC_HZ;
+    uint32_t freq_word = ((uint64_t)RADIO_CENTER_HZ * 65536U + RADIO_XOSC_HZ / 2U) / RADIO_XOSC_HZ;
     ESP_ERROR_CHECK(write_config_register(radio, 0x0A, 0x00)); // CHANNR: base frequency, no channel offset
     ESP_ERROR_CHECK(write_config_register(radio, 0x0C, 0x00)); // FSCTRL0: no frequency offset
     ESP_ERROR_CHECK(write_config_register(radio, 0x0D, (freq_word >> 16) & 0xFF)); // FREQ2
@@ -121,8 +125,7 @@ static void configure_cc1101(spi_device_handle_t radio)
     ESP_ERROR_CHECK(write_config_register(radio, 0x08, 0x30)); // PKTCTRL0: asynchronous serial mode
     ESP_ERROR_CHECK(write_config_register(radio, 0x02, 0x0D)); // IOCFG0: serial data output on GDO0
     ESP_ERROR_CHECK(write_config_register(radio, 0x12, 0x30)); // MDMCFG2: ASK/OOK, no sync word
-    printf("Trial RF: %u Hz (26 MHz XOSC), ~4.8 kBaud ASK/OOK, 406 kHz RX bandwidth\n",
-           RADIO_CENTER_HZ);
+    printf("Trial RF: %u Hz (26 MHz XOSC), ~4.8 kBaud ASK/OOK, 406 kHz RX bandwidth\n", RADIO_CENTER_HZ);
 }
 
 
@@ -134,7 +137,9 @@ static void configure_cc1101(spi_device_handle_t radio)
  * @param[in] command CC1101 strobe opcode.
  * @return ESP-IDF SPI result.
  */
-static esp_err_t strobe(spi_device_handle_t radio, uint8_t command)
+static esp_err_t strobe(
+    spi_device_handle_t radio,
+    uint8_t command)
 {
     spi_transaction_t transaction = {
         .flags = SPI_TRANS_USE_TXDATA,
@@ -146,17 +151,19 @@ static esp_err_t strobe(spi_device_handle_t radio, uint8_t command)
 
 
 /**
- * @brief Notify the capture task that an RMT receive operation has finished.
- * @note Runs in interrupt context. Only the event descriptor is queued; its
- *       received_symbols pointer refers to the caller's buffer, which must not
- *       be reused until the task has processed the capture.
- * @param[in] channel RMT RX channel (unused here).
- * @param[in] event Completed receive event, including symbol count and buffer pointer.
- * @param[in] user_data FreeRTOS queue supplied when registering the callback.
+ * @brief Tell the task when RMT has finished measuring a waveform.
+ * @note Runs in interrupt context. The queue copies only the event descriptor,
+ *       not the symbols it points to; the symbol buffer must stay valid until
+ *       the task finishes decoding it.
+ * @param[in] channel RMT receive channel (unused).
+ * @param[in] event Completed receive event describing the symbol buffer.
+ * @param[in] user_data FreeRTOS queue supplied during callback registration.
  * @return True if the ISR should yield to a woken higher-priority task.
  */
 static bool on_rmt_receive_done(
-    rmt_channel_handle_t channel, const rmt_rx_done_event_data_t *event, void *user_data)
+    rmt_channel_handle_t channel,
+    const rmt_rx_done_event_data_t *event,
+    void *user_data)
 {
     (void)channel;
     BaseType_t high_task_wakeup = pdFALSE;
@@ -164,23 +171,21 @@ static bool on_rmt_receive_done(
     return high_task_wakeup == pdTRUE;
 }
 
-
 /**
- * @brief Configure an RMT RX channel to measure pulses from GDO0 on an ESP GPIO.
- * @param[in] gdo0 ESP32 GPIO connected to the radio's GDO0 output.
- * @param[in] receive_queue Queue used by the receive-done ISR callback.
- * @return Enabled RMT RX channel; setup failures abort via ESP_ERROR_CHECK.
+ * @brief Connect GPIO 8 to an RMT receive channel with 1 us timer ticks.
+ * @param[in] receive_queue Queue used to notify the task of a finished receive.
+ * @return Enabled RMT RX channel.
  */
-static rmt_channel_handle_t configure_rmt(gpio_num_t gdo0, QueueHandle_t receive_queue)
+static rmt_channel_handle_t configure_rmt(QueueHandle_t receive_queue)
 {
-    rmt_rx_channel_config_t channel_config = {
-        .gpio_num = gdo0,
+    rmt_rx_channel_config_t config = {
+        .gpio_num = GD0_PIN,
         .clk_src = RMT_CLK_SRC_DEFAULT,
         .resolution_hz = RMT_RESOLUTION_HZ,
-        .mem_block_symbols = 48,
+        .mem_block_symbols = 48, // ESP32-S3 hardware RMT memory, not the capture length
     };
     rmt_channel_handle_t channel;
-    ESP_ERROR_CHECK(rmt_new_rx_channel(&channel_config, &channel));
+    ESP_ERROR_CHECK(rmt_new_rx_channel(&config, &channel));
 
     rmt_rx_event_callbacks_t callbacks = {
         .on_recv_done = on_rmt_receive_done,
@@ -191,60 +196,57 @@ static rmt_channel_handle_t configure_rmt(gpio_num_t gdo0, QueueHandle_t receive
 }
 
 /**
- * @brief Print the initial GDO0 level and each captured transition as CSV.
- * @note EDGE rows contain frame number, elapsed microseconds since capture
- *       start, the new pin state, and the duration of the preceding state.
- *       At 1 MHz, one RMT duration tick is one microsecond. These are stored
- *       levels measured by RMT, not live GPIO reads during printing.
+ * @brief Convert RMT level/duration pairs to pulses and print valid weather packets.
  * @param[in] capture RMT event pointing into the receive symbol buffer.
- * @param[in] frame One-based capture number to print if transitions were seen.
- * @return True if a capture was printed; false for idle-only timeouts.
+ * @param[in] capture_number Collection number for diagnostic output.
+ * @return True if this contained signal transitions, false for idle-only timeouts.
  */
-static bool print_capture(
-    const rmt_rx_done_event_data_t *capture, unsigned int frame)
+static bool decode_capture(const rmt_rx_done_event_data_t *capture, unsigned int capture_number)
 {
-    // A single level with no transition is just the idle timeout, not a frame.
     if (capture->num_symbols == 0 ||
         (capture->num_symbols == 1 && capture->received_symbols[0].duration1 == 0)) {
         return false;
     }
 
-    printf("CAPTURE,%u,%zu\n", frame, capture->num_symbols);
-    uint32_t elapsed_us = 0;
-    uint32_t last_edge_us = 0;
-    unsigned int last_level = 0;
-    bool started = false;
+    // Each RMT symbol holds up to two measured levels and their durations.
+    static oregon_v3_pulse_t pulses[CAPTURE_PULSES];
+    size_t pulse_count = 0;
     for (size_t i = 0; i < capture->num_symbols; ++i) {
         rmt_symbol_word_t symbol = capture->received_symbols[i];
-        for (int half = 0; half < 2; ++half) {
-            uint32_t duration_us = half == 0 ? symbol.duration0 : symbol.duration1;
-            unsigned int level = half == 0 ? symbol.level0 : symbol.level1;
-            if (duration_us == 0) {
-                continue;
-            }
-            if (!started) {
-                printf("START,%u,0,%u,0\n", frame, level);
-                last_level = level;
-                started = true;
-            } else if (level != last_level) {
-                printf("EDGE,%u,%lu,%u,%lu\n", frame, (unsigned long)elapsed_us, level,
-                       (unsigned long)(elapsed_us - last_edge_us));
-                last_edge_us = elapsed_us;
-                last_level = level;
-            }
-            elapsed_us += duration_us;
+        if (symbol.duration0) {
+            pulses[pulse_count++] = (oregon_v3_pulse_t){symbol.duration0, symbol.level0};
+        }
+        if (symbol.duration1) {
+            pulses[pulse_count++] = (oregon_v3_pulse_t){symbol.duration1, symbol.level1};
         }
     }
+
+    oregon_v3_packet_t packets[MAX_DECODED_PACKETS];
+    size_t count = oregon_v3_decode(pulses, pulse_count, packets, MAX_DECODED_PACKETS);
+    for (size_t i = 0; i < count; ++i) {
+        const oregon_v3_packet_t *packet = &packets[i];
+        int temperature = packet->temperature_tenths;
+        int magnitude = temperature < 0 ? -temperature : temperature;
+        printf("OS v3 capture=%u burst=%zu type=0x%04X channel_code=%u rolling_id=0x%02X "
+               "temperature=%s%d.%d C humidity=%u%% flags=0x%X\n",
+               capture_number, i + 1, packet->type, packet->channel_code,
+               packet->rolling_id, temperature < 0 ? "-" : "",
+               magnitude / 10, magnitude % 10, packet->humidity_percent, packet->flags);
+    }
+    if (count == 0 && pulse_count >= 100) {
+        printf("Capture %u: %zu pulses, no checksum-valid OS v3 weather packet\n",
+               capture_number, pulse_count);
+    }
     if (capture->num_symbols == CAPTURE_SYMBOLS) {
-        printf("warning: capture buffer full; longer signals may have been truncated\n");
+        printf("Capture %u: RMT buffer full; later pulses may be missing\n", capture_number);
     }
     return true;
 }
 
 /**
- * @brief Configure the radio and continuously capture GDO0 pulses until 10 ms idle.
- * @note Printing blocks rearming RMT, so bursts arriving during console output
- *       may be missed. RF modem parameters still need to match the transmitter.
+ * @brief Measure GDO0 with RMT and decode Oregon v3 weather transmissions.
+ * @note RMT stops after 10 ms at one level; data arriving during decoding or
+ *       printing can be missed until the next receive is started.
  */
 void app_main(void)
 {
@@ -262,35 +264,33 @@ void app_main(void)
     uint8_t version = read_status_register(radio, 0x31);
     printf("Radio PARTNUM=0x%02X VERSION=0x%02X\n", partnum, version);
 
-    rmt_channel_handle_t channel = configure_rmt(GD0_PIN, receive_queue);
+    rmt_channel_handle_t channel = configure_rmt(receive_queue);
     rmt_receive_config_t receive_config = {
-        .signal_range_min_ns = 1000, // 1 us: keep short pulses for timing analysis
+        .signal_range_min_ns = 1000, // Ignore glitches shorter than 1 us
         .signal_range_max_ns = RMT_IDLE_TIMEOUT_NS,
     };
     ESP_ERROR_CHECK(rmt_receive(channel, symbols, sizeof(symbols), &receive_config));
     ESP_ERROR_CHECK(strobe(radio, 0x34)); // SRX: start receiving after RMT is armed
     vTaskDelay(pdMS_TO_TICKS(5)); // Allow synthesizer calibration and RX settling
     uint8_t state = read_status_register(radio, 0x35) & 0x1F;
-    printf("Radio MARCSTATE=0x%02X (%s); waiting for GDO0 pulses\n",
-           state, state == 0x0D ? "RX" : "not RX");
+    printf("Radio MARCSTATE=0x%02X (%s); waiting for GDO0 pulses\n", state, state == 0x0D ? "RX" : "not RX");
 
     rmt_rx_done_event_data_t capture;
-    unsigned int frame = 0;
+    unsigned int capture_number = 0;
     TickType_t last_status_tick = xTaskGetTickCount();
     while (true) {
         if (xQueueReceive(receive_queue, &capture, pdMS_TO_TICKS(1000)) == pdTRUE) {
-            if (print_capture(&capture, frame + 1)) {
-                frame++;
+            if (decode_capture(&capture, capture_number + 1)) {
+                capture_number++;
             }
-            // The event points into symbols, so rearm only after printing it.
+            // capture.received_symbols points into symbols; finish reading before rearming.
             ESP_ERROR_CHECK(rmt_receive(channel, symbols, sizeof(symbols), &receive_config));
         }
-        // Report liveness even when RMT produces repeated idle-only events.
         TickType_t now = xTaskGetTickCount();
         if (now - last_status_tick >= pdMS_TO_TICKS(5000)) {
             state = read_status_register(radio, 0x35) & 0x1F;
             printf("Radio MARCSTATE=0x%02X (%s); captures=%u\n",
-                   state, state == 0x0D ? "RX" : "not RX", frame);
+                   state, state == 0x0D ? "RX" : "not RX", capture_number);
             last_status_tick = now;
         }
     }
