@@ -1,4 +1,4 @@
-#include "../main/oregon_v3.h"
+#include "../src/oregon_v3.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -116,14 +116,14 @@ static void synthetic_tests(void)
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 0);
 }
 
-/* The capture log is optional: run from the project root to exercise it. */
+/* The capture log is optional: run from data-collection/ to exercise it. */
 static void capture_tests(void)
 {
     static const int expected_temp[4] = {268, 53, 249, 267};
     static const unsigned expected_humidity[4] = {46, 74, 45, 46};
     static const unsigned expected_id[4] = {0x6E, 0x64, 0x73, 0x6E};
     static const unsigned expected_channel[4] = {2, 0, 1, 2};
-    FILE *log = fopen("firmware/captures.log", "r");
+    FILE *log = fopen("captures.log", "r");
     waveform_t wave = {0};
     oregon_v3_packet_t out[8];
     char line[256];
