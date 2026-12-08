@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.22)
+project(data_collection LANGUAGES C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+add_library(oregon_v3 STATIC src/oregon_v3.c)
+target_include_directories(oregon_v3 PUBLIC src)
+
+add_executable(receiver src/receiver.c)
+target_link_libraries(receiver PRIVATE oregon_v3)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_oregon_v3 tests/test_oregon_v3.c)
+    target_link_libraries(test_oregon_v3 PRIVATE oregon_v3)
+    add_test(NAME oregon_v3 COMMAND test_oregon_v3)
+    set_tests_properties(oregon_v3 PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+
+    add_executable(test_receiver tests/test_receiver.c)
+    target_link_libraries(test_receiver PRIVATE oregon_v3)
+    add_test(NAME receiver_edges COMMAND test_receiver)
+endif()

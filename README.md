@@ -45,7 +45,7 @@ yarn build
 
 These are planned or under development, **not shipped yet**:
 
-- ESP32 integration to intercept and collect sensor signals
+- Raspberry Pi data collection to intercept and collect sensor signals
 - A CI pipeline
 - GCP cloud deployment and continuous delivery (CD)
 - AI integration for personalized plant-care advice based on historical data
