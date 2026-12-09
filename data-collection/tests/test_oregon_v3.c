@@ -53,6 +53,7 @@ static void synthetic_tests(void)
     uint8_t n[17];
     waveform_t wave = {0};
     oregon_v3_packet_t out[4];
+    uint64_t offsets_us[4];
     size_t i, frame_end;
 
     frame(&wave, example, 1); /* Split every half-bit into adjacent equal-level entries. */
@@ -74,6 +75,10 @@ static void synthetic_tests(void)
     frame(&wave, example, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 1) == 1);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 2);
+    assert(oregon_v3_decode_timed(wave.pulses, wave.count, out, offsets_us, 4) == 2);
+    assert(offsets_us[0] == 3500u);
+    assert(offsets_us[1] == 3500u + 96u * 976u + 3500u);
+    assert(oregon_v3_decode_timed(wave.pulses, wave.count, out, NULL, 4) == 0);
     wave.pulses[1].duration_us = 200;
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 1);
 

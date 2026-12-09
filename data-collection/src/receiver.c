@@ -22,6 +22,9 @@
 #define RADIO_CENTER_HZ 433920000U
 #define CAPTURE_PULSES 2048U
 #define MAX_PACKETS 8U
+#define SENSOR_KEYS 4096U
+#define GROUP_WINDOW_NS 1000000000ULL
+#define BATTERY_OK_BIT 0x04U
 #define IDLE_NS 10000000ULL
 #define END_PULSE_US 1000U
 
@@ -29,8 +32,21 @@ struct capture {
     oregon_v3_pulse_t pulses[CAPTURE_PULSES];
     size_t count;
     uint64_t last_ns;
+    uint64_t start_ns;
     unsigned last_level;
     bool active;
+};
+
+struct pending_reading {
+    oregon_v3_packet_t packet;
+    uint64_t first_ns;
+    uint64_t timestamp_ms;
+    bool active;
+};
+
+struct dedup_state {
+    struct pending_reading pending[SENSOR_KEYS];
+    FILE *output;
 };
 
 static int spi_transfer(int fd, const uint8_t *tx, uint8_t *rx, size_t length)
@@ -164,30 +180,136 @@ static int request_edges(const char *path, unsigned offset)
     return req.fd;
 }
 
-static void show_capture(struct capture *capture, bool raw)
+static bool low_battery(const oregon_v3_packet_t *packet)
 {
-    if (!capture->count) return;
+    // TODO: Verify this provisional interpretation against battery warnings;
+    // previous captures have shown 0x4 and 0xC with both warning and OK.
+    return (packet->flags & BATTERY_OK_BIT) == 0;
+}
+
+static int print_packet(
+    FILE *stream,
+    const char *kind,
+    const oregon_v3_packet_t *p,
+    uint64_t timestamp_ms,
+    bool include_battery)
+{
+    if (fprintf(stream,
+                "%s timestamp_ms=%" PRIu64 " type=0x%04X channel_code=%u rolling_id=0x%02X "
+                "temperature_tenths=%d humidity_percent=%u flags=0x%X",
+                kind, timestamp_ms, p->type, p->channel_code, p->rolling_id,
+                p->temperature_tenths, p->humidity_percent, p->flags) < 0) return -1;
+    if (include_battery && fprintf(stream, " lowbattery=%u", low_battery(p) ? 1u : 0u) < 0)
+        return -1;
+    if (fputs(" nibbles=", stream) == EOF) return -1;
+    for (size_t i = 0; i < sizeof(p->nibbles); ++i)
+        if (fputc("0123456789ABCDEF"[p->nibbles[i]], stream) == EOF) return -1;
+    return fputc('\n', stream) == EOF ? -1 : 0;
+}
+
+static int emit_reading(struct dedup_state *state, struct pending_reading *reading)
+{
+    if (print_packet(
+            state->output,
+            "reading",
+            &reading->packet,
+            reading->timestamp_ms, true) < 0) {
+        perror("write deduplicated reading");
+        return -1;
+    }
+    reading->active = false;
+    return 0;
+}
+
+static int accept_packet(
+    struct dedup_state *state,
+    const oregon_v3_packet_t *packet,
+    uint64_t burst_ns,
+    uint64_t timestamp_ms)
+{
+    size_t key = ((size_t)packet->channel_code << 8) | packet->rolling_id;
+    struct pending_reading *reading = &state->pending[key];
+    if (reading->active) {
+        if (burst_ns >= reading->first_ns &&
+            burst_ns - reading->first_ns < GROUP_WINDOW_NS) return 0;
+        if (emit_reading(state, reading) < 0) return -1;
+    }
+    *reading = (struct pending_reading){
+        .packet = *packet,
+        .first_ns = burst_ns,
+        .timestamp_ms = timestamp_ms,
+        .active = true,
+    };
+    return 0;
+}
+
+static int flush_expired(struct dedup_state *state, uint64_t now_ns)
+{
+    for (size_t i = 0; i < SENSOR_KEYS; ++i) {
+        struct pending_reading *reading = &state->pending[i];
+        if (reading->active && now_ns >= reading->first_ns &&
+            now_ns - reading->first_ns >= GROUP_WINDOW_NS &&
+            emit_reading(state, reading) < 0) return -1;
+    }
+    return 0;
+}
+
+static uint64_t packet_timestamp_ms(
+    const struct capture *capture,
+    uint64_t offset_us,
+    uint64_t wall_ns,
+    uint64_t mono_ns)
+{
+    uint64_t burst_ns = capture->start_ns + offset_us * 1000ULL;
+    uint64_t age_ns = mono_ns >= burst_ns ? mono_ns - burst_ns : 0;
+    return wall_ns >= age_ns ? (wall_ns - age_ns) / 1000000ULL : 0;
+}
+
+static int show_capture(
+    struct capture *capture,
+    bool raw,
+    FILE *packet_log,
+    struct dedup_state *dedup)
+{
+    if (!capture->count) return 0;
     if (raw) {
         printf("capture pulses=%zu", capture->count);
         for (size_t i = 0; i < capture->count; ++i)
-            printf(
-                " %u:%" PRIu32,
-                capture->pulses[i].level,
-                capture->pulses[i].duration_us);
+            printf(" %u:%" PRIu32, capture->pulses[i].level, capture->pulses[i].duration_us);
         putchar('\n');
     }
 
     oregon_v3_packet_t packets[MAX_PACKETS];
-    size_t count = oregon_v3_decode(capture->pulses, capture->count, packets, MAX_PACKETS);
-
-    for (size_t i = 0; i < count; ++i) {
-        const oregon_v3_packet_t *p = &packets[i];
-        printf("OS v3 type=0x%04X channel_code=%u rolling_id=0x%02X temperature=%.1f C humidity=%u%% flags=0x%X\n",
-               p->type, p->channel_code, p->rolling_id, p->temperature_tenths / 10.0,
-               p->humidity_percent, p->flags);
+    uint64_t offsets_us[MAX_PACKETS];
+    size_t count = oregon_v3_decode_timed(capture->pulses, capture->count,
+                                          packets, offsets_us, MAX_PACKETS);
+    if (count) {
+        struct timespec wall, mono;
+        if (clock_gettime(CLOCK_REALTIME, &wall) < 0 ||
+            clock_gettime(CLOCK_MONOTONIC, &mono) < 0) {
+            perror("timestamp decoded packets");
+            return -1;
+        }
+        uint64_t wall_ns = (uint64_t)wall.tv_sec * 1000000000ULL + wall.tv_nsec;
+        uint64_t mono_ns = (uint64_t)mono.tv_sec * 1000000000ULL + mono.tv_nsec;
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t timestamp_ms = packet_timestamp_ms(capture, offsets_us[i],
+                                                        wall_ns, mono_ns);
+            if (packet_log && print_packet(packet_log, "OS v3", &packets[i],
+                                           timestamp_ms, false) < 0) {
+                perror("write decoded packet");
+                return -1;
+            }
+            uint64_t burst_ns = capture->start_ns + offsets_us[i] * 1000ULL;
+            if (accept_packet(dedup, &packets[i], burst_ns, timestamp_ms) < 0) return -1;
+        }
+        if (packet_log && fflush(packet_log) == EOF) {
+            perror("flush packet log");
+            return -1;
+        }
     }
-
     capture->count = 0;
+    return 0;
 }
 
 static void append_pulse(struct capture *capture, uint64_t duration_ns)
@@ -197,7 +319,11 @@ static void append_pulse(struct capture *capture, uint64_t duration_ns)
     capture->pulses[capture->count++] = (oregon_v3_pulse_t){(uint32_t)us, (uint8_t)capture->last_level};
 }
 
-static void finish_capture(struct capture *capture, bool raw)
+static int finish_capture(
+    struct capture *capture,
+    bool raw,
+    FILE *packet_log,
+    struct dedup_state *dedup)
 {
     // GDO0 can stay at its final level indefinitely. Cap this unbounded
     // interval so the decoder can still sample the last Manchester half-bit.
@@ -216,11 +342,17 @@ static void finish_capture(struct capture *capture, bool raw)
             }
         }
     }
-    show_capture(capture, raw);
+    if (show_capture(capture, raw, packet_log, dedup) < 0) return -1;
     capture->active = false;
+    return 0;
 }
 
-static void on_edge(struct capture *capture, const struct gpio_v2_line_event *event, bool raw)
+static int on_edge(
+    struct capture *capture,
+    const struct gpio_v2_line_event *event,
+    bool raw,
+    FILE *packet_log,
+    struct dedup_state *dedup)
 {
     unsigned level = event->id == GPIO_V2_LINE_EVENT_RISING_EDGE ? 1U : 0U;
     uint64_t time = event->timestamp_ns;
@@ -232,7 +364,7 @@ static void on_edge(struct capture *capture, const struct gpio_v2_line_event *ev
             // 2.8-4.2 ms low preamble gap, even if the actual idle is longer.
             if (capture->count == CAPTURE_PULSES)
                 fprintf(stderr, "Pulse buffer full; capture may be truncated\n");
-            finish_capture(capture, raw);
+            if (finish_capture(capture, raw, packet_log, dedup) < 0) return -1;
         } else {
             append_pulse(capture, interval);
         }
@@ -243,27 +375,43 @@ static void on_edge(struct capture *capture, const struct gpio_v2_line_event *ev
     }
     if (!capture->active) {
         capture->count = 0;
+        capture->start_ns = time;
         if (level) {
             capture->pulses[capture->count++] = (oregon_v3_pulse_t){3500, 0};
+            // Normalized low gap precedes the first rising edge.
+            capture->start_ns = time >= 3500000ULL ? time - 3500000ULL : 0;
         }
     }
     capture->active = true;
     capture->last_ns = time;
     capture->last_level = level;
+    return 0;
 }
 
-static int run_receiver(int gpio_fd, bool raw)
+static int run_receiver(int gpio_fd, bool raw, FILE *packet_log)
 {
     struct capture capture = {0};
+    static struct dedup_state dedup = {0};
+    dedup.output = stdout;
     uint32_t last_seqno = 0;
 
     for (;;) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+            perror("check pending readings");
+            return -1;
+        }
+        uint64_t now_ns = (uint64_t)now.tv_sec * 1000000000ULL + now.tv_nsec;
+        if (flush_expired(&dedup, now_ns) < 0) return -1;
         struct pollfd pfd = {.fd = gpio_fd, .events = POLLIN};
         int ready = poll(&pfd, 1, 10);
 
         if (ready < 0) { if (errno == EINTR) continue; perror("poll GDO0"); return -1; }
 
-        if (ready == 0) { if (capture.active) finish_capture(&capture, raw); continue; }
+        if (ready == 0) {
+            if (capture.active && finish_capture(&capture, raw, packet_log, &dedup) < 0) return -1;
+            continue;
+        }
         if (!(pfd.revents & POLLIN)) {
             fprintf(stderr, "GPIO edge stream closed or failed\n");
             return -1;
@@ -292,7 +440,7 @@ static int run_receiver(int gpio_fd, bool raw)
                 capture.count = 0;
             }
             last_seqno = events[i].seqno;
-            on_edge(&capture, &events[i], raw);
+            if (on_edge(&capture, &events[i], raw, packet_log, &dedup) < 0) return -1;
         }
     }
 }
@@ -301,13 +449,14 @@ static void usage(const char *name)
 {
     fprintf(
         stderr,
-        "Usage: %s [--spi /dev/spidev0.0] [--gpiochip /dev/gpiochip0] [--gdo 25] [--raw]\n",
+        "Usage: %s [--spi PATH] [--gpiochip PATH] [--gdo OFFSET] [--packet-log PATH] [--raw]\n",
         name);
 }
 
 int main(int argc, char **argv)
 {
     const char *spi_path = "/dev/spidev0.0", *gpio_path = "/dev/gpiochip0";
+    const char *packet_log_path = NULL;
     unsigned offset = 25;
     bool raw = false;
 
@@ -316,6 +465,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--help")) { usage(argv[0]); return 0; }
         else if (!strcmp(argv[i], "--spi") && i + 1 < argc) spi_path = argv[++i];
         else if (!strcmp(argv[i], "--gpiochip") && i + 1 < argc) gpio_path = argv[++i];
+        else if (!strcmp(argv[i], "--packet-log") && i + 1 < argc) packet_log_path = argv[++i];
         else if (!strcmp(argv[i], "--gdo") && i + 1 < argc) {
             char *end;
             errno = 0;
@@ -350,8 +500,16 @@ int main(int argc, char **argv)
         state & 0x1f,
         (state & 0x1f) == 0x0d ? "RX" : "not RX",
         gpio_path, offset);
-    int result = run_receiver(gpio, raw);
+    FILE *packet_log = packet_log_path ? fopen(packet_log_path, "a") : NULL;
+    if (packet_log_path && !packet_log) {
+        perror(packet_log_path);
+        close(gpio);
+        close(radio);
+        return 1;
+    }
+    int result = run_receiver(gpio, raw, packet_log);
 
+    if (packet_log && fclose(packet_log) == EOF) { perror("close packet log"); result = -1; }
     close(gpio);
     close(radio);
     return result < 0 ? 1 : 0;

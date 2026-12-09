@@ -40,4 +40,16 @@ size_t oregon_v3_decode(
     size_t packet_capacity
 );
 
+/** As above, also return each burst's preamble-start offset in microseconds
+ *  from the beginning of the first input pulse. offsets must have capacity
+ *  for packet_capacity entries. Repeated bursts receive distinct offsets.
+ */
+size_t oregon_v3_decode_timed(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    oregon_v3_packet_t *packets,
+    uint64_t *offsets_us,
+    size_t packet_capacity
+);
+
 #endif
