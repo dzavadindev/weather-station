@@ -1,6 +1,6 @@
 # Pi data collection (C)
 
-This receiver configures a CC1101 over Linux SPI, timestamps both edges of its GDO0 asynchronous data output using the Linux GPIO character-device v2 API, and feeds the measured pulse durations to the existing Oregon v3 decoder. It prints checksum-valid weather packets to stdout; it does not yet save or upload records.
+This receiver configures a CC1101 over Linux SPI, timestamps both edges of its GDO0 asynchronous data output using the Linux GPIO character-device v2 API, and feeds the measured pulse durations to the Oregon v3 decoder. It prints one deduplicated reading per sensor transmission to stdout and can append a pre-deduplication diagnostic packet log; it does not yet store readings in SQLite or upload them.
 
 ## Hardware
 
@@ -29,10 +29,14 @@ cd data-collection
 cmake -S . -B build
 cmake --build build
 ctest --test-dir build --output-on-failure
-./build/receiver --raw
+./build/receiver --packet-log packet-observations.log
 ```
 
-Without `--raw`, stdout contains only decoded packet lines. With `--raw`, each capture is also printed as `level:duration_us` intervals, including captures that did not decode; diagnostic radio information and edge-loss warnings go to stderr. Override defaults with `--spi PATH`, `--gpiochip PATH`, and `--gdo OFFSET`. Stop with Ctrl-C.
+`--packet-log PATH` appends one line per **checksum-valid burst, before deduplication** to a separate file. Each line contains its estimated UTC Unix `timestamp_ms` (at the beginning of the preamble), type, channel code, rolling ID, temperature in tenths of a degree Celsius, humidity percent, flags, and all 17 payload nibbles in hex. Bursts in the same capture get separate timestamps derived from their GPIO edge offsets. The Pi's clock should be synchronized for meaningful UTC times. The packet log is for protocol analysis, not a bounded production datastore; rotate or remove it after the experiment. Do not mix it with an older `--raw` log such as `collection.log`.
+
+Stdout contains `reading` lines: the first valid burst per `(channel_code, rolling_id)` in a one-second monotonic-time window becomes one reading, emitted after that window closes. A later transmission is kept even when its temperature and humidity have not changed. The `reading` line uses the first burst's timestamp and packet fields; the packet log continues to record **every** valid burst. `lowbattery=1` is a **provisional** interpretation of the second bit from the left in the 4-bit `flags` field (`0x4`): a clear bit means low battery, and a set bit means OK. The battery-swap captures include counterexamples, so verify this rule before relying on it for alerts. The diagnostic packet log keeps the unchanged raw `flags` and full payload for reanalysis.
+
+With `--raw`, stdout also includes each capture's `level:duration_us` intervals, including captures that did not decode. Diagnostic radio information and edge-loss warnings go to stderr. Override defaults with `--spi PATH`, `--gpiochip PATH`, and `--gdo OFFSET`. Stop with Ctrl-C.
 
 GPIO events have kernel monotonic timestamps, so userspace scheduling delay does not directly affect measured pulse widths. A 10 ms edge-free interval ends a capture. The unbounded final level is capped for decoding, and a long idle-low gap is normalized to the decoder's preamble-gap range. Lost edges (detected by event sequence numbers) cause the partial capture to be discarded. A successful build alone does **not** establish reliable RF capture: compare real packet counts and raw pulses under Pi load before building storage on top of this receiver.
 

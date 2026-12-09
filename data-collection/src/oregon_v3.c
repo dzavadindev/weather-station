@@ -148,8 +148,9 @@ static int decode_burst(const oregon_v3_pulse_t *pulses, size_t count,
     return 1;
 }
 
-size_t oregon_v3_decode(const oregon_v3_pulse_t *pulses, size_t count,
-                        oregon_v3_packet_t *packets, size_t packet_capacity)
+static size_t decode_packets(const oregon_v3_pulse_t *pulses, size_t count,
+                             oregon_v3_packet_t *packets, uint64_t *offsets_us,
+                             size_t packet_capacity)
 {
     size_t i, written = 0;
     if (!pulses || !packets || packet_capacity == 0u) return 0;
@@ -161,9 +162,28 @@ size_t oregon_v3_decode(const oregon_v3_pulse_t *pulses, size_t count,
             !preceding_gap(pulses, i) ||
             !preamble_period(pulses, count, i, &span) ||
             !decode_burst(pulses, count, i, span, &packet, &end_index)) continue;
+        if (offsets_us) {
+            uint64_t offset = 0;
+            for (size_t j = 0; j < i; ++j) offset += pulses[j].duration_us;
+            offsets_us[written] = offset;
+        }
         packets[written++] = packet;
         /* Do not search for a second candidate inside the decoded burst. */
         if (end_index > i + 1u) i = end_index - 1u;
     }
     return written;
+}
+
+size_t oregon_v3_decode(const oregon_v3_pulse_t *pulses, size_t count,
+                        oregon_v3_packet_t *packets, size_t packet_capacity)
+{
+    return decode_packets(pulses, count, packets, NULL, packet_capacity);
+}
+
+size_t oregon_v3_decode_timed(const oregon_v3_pulse_t *pulses, size_t count,
+                              oregon_v3_packet_t *packets, uint64_t *offsets_us,
+                              size_t packet_capacity)
+{
+    if (!offsets_us) return 0;
+    return decode_packets(pulses, count, packets, offsets_us, packet_capacity);
 }
