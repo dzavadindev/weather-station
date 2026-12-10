@@ -1,6 +1,6 @@
 # Pi data collection (C)
 
-This receiver configures a CC1101 over Linux SPI, timestamps both edges of its GDO0 asynchronous data output using the Linux GPIO character-device v2 API, and feeds the measured pulse durations to the Oregon v3 decoder. It prints one deduplicated reading per sensor transmission to stdout and can append a pre-deduplication diagnostic packet log; it does not yet store readings in SQLite or upload them.
+This receiver configures a CC1101 over Linux SPI, timestamps both edges of its GDO0 asynchronous data output using the Linux GPIO character-device v2 API, and feeds the measured pulse durations to the Oregon v3 decoder. It saves one deduplicated reading per sensor transmission to a local SQLite database before printing it to stdout, and can append a pre-deduplication diagnostic packet log. 
 
 ## Hardware
 
@@ -18,11 +18,11 @@ The defaults assume a Raspberry Pi Zero 2, SPI0 CE0, and a CC1101 with a **26 MH
 
 **Use 3.3 V only**; check the module's actual crystal and pin labels before wiring. Do not connect GDO0 to the SPI chip-select GPIO. Radio settings (433.92 MHz, asynchronous ASK/OOK, GDO0 serial data) are carried over from the previous ESP receiver and require the 26 MHz crystal. The kernel GPIO line offset defaults to 25 on `/dev/gpiochip0`; verify the chip/offset on your Pi (for example with `gpioinfo -c gpiochip0 25`).
 
-Enable SPI with `sudo raspi-config` → Interface Options → SPI, then reboot and check that `/dev/spidev0.0` exists. The program also needs access to `/dev/gpiochip0`. Run it as a user with SPI and GPIO device permissions; avoid using root unless needed for initial troubleshooting.
+Enable SPI with `sudo raspi-config` → Interface Options → SPI, then reboot and check that `/dev/spidev0.0` exists. The program also needs access to `/dev/gpiochip0`. 
 
 ## Build and run
 
-Requires a C compiler, CMake 3.22+, and Linux GPIO/SPI UAPI headers (`linux/gpio.h` and `linux/spi/spidev.h`); no third-party GPIO library is required.
+Requires a C compiler, CMake 3.22+, Linux GPIO/SPI UAPI headers (`linux/gpio.h` and `linux/spi/spidev.h`), and SQLite development headers and library (`sudo apt install libsqlite3-dev` on Raspberry Pi OS). 
 
 ```sh
 cd data-collection
@@ -32,12 +32,14 @@ ctest --test-dir build --output-on-failure
 ./build/receiver --packet-log packet-observations.log
 ```
 
-`--packet-log PATH` appends one line per **checksum-valid burst, before deduplication** to a separate file. Each line contains its estimated UTC Unix `timestamp_ms` (at the beginning of the preamble), type, channel code, rolling ID, temperature in tenths of a degree Celsius, humidity percent, flags, and all 17 payload nibbles in hex. Bursts in the same capture get separate timestamps derived from their GPIO edge offsets. The Pi's clock should be synchronized for meaningful UTC times. The packet log is for protocol analysis, not a bounded production datastore; rotate or remove it after the experiment. Do not mix it with an older `--raw` log such as `collection.log`.
+`--packet-log PATH` appends one line per **checksum-valid burst, before deduplication** to a separate file. Each line contains its estimated UTC Unix `timestamp_ms` (at the beginning of the preamble), type, channel code, rolling ID, temperature in tenths of a degree Celsius, humidity percent, flags, and all 17 payload nibbles in hex. Bursts in the same capture get separate timestamps derived from their GPIO edge offsets. The Pi's clock should be synchronized for meaningful UTC times. The packet log is mainlt for protocol analysis.
 
-Stdout contains `reading` lines: the first valid burst per `(channel_code, rolling_id)` in a one-second monotonic-time window becomes one reading, emitted after that window closes. A later transmission is kept even when its temperature and humidity have not changed. The `reading` line uses the first burst's timestamp and packet fields; the packet log continues to record **every** valid burst. `lowbattery=1` is a **provisional** interpretation of the second bit from the left in the 4-bit `flags` field (`0x4`): a clear bit means low battery, and a set bit means OK. The battery-swap captures include counterexamples, so verify this rule before relying on it for alerts. The diagnostic packet log keeps the unchanged raw `flags` and full payload for reanalysis.
+The receiver creates `collector.sqlite3` in its current working directory by default; `--database PATH` selects another file. For a service, use an **absolute** path in a writable directory. SQLite may create `-wal` and `-shm` sidecar files; keep them alongside the database. If a database write fails, the receiver reports an error and exits rather than claiming the reading was saved.
 
-With `--raw`, stdout also includes each capture's `level:duration_us` intervals, including captures that did not decode. Diagnostic radio information and edge-loss warnings go to stderr. Override defaults with `--spi PATH`, `--gpiochip PATH`, and `--gdo OFFSET`. Stop with Ctrl-C.
+`devices` maps each observed `(channel_code, rolling_id)` to a persistent UUID and optional label. `readings` has a non-reused integer `id`, device foreign key, UTC `timestamp_ms`, integer `temperature_tenths`, integer `humidity_percent`, provisional boolean `lowbattery`, `raw_flags`, and the 17 decoded nibbles as `payload_hex`. 
 
-GPIO events have kernel monotonic timestamps, so userspace scheduling delay does not directly affect measured pulse widths. A 10 ms edge-free interval ends a capture. The unbounded final level is capped for decoding, and a long idle-low gap is normalized to the decoder's preamble-gap range. Lost edges (detected by event sequence numbers) cause the partial capture to be discarded. A successful build alone does **not** establish reliable RF capture: compare real packet counts and raw pulses under Pi load before building storage on top of this receiver.
+Stdout contains `reading` lines **after a successful SQLite insert**: the first valid burst per `(channel_code, rolling_id)` in a one-second monotonic-time window becomes one reading, emitted after that window closes. A later transmission is kept even when its temperature and humidity have not changed. The `reading` line uses the first burst's timestamp and packet fields; the packet log continues to record **every** valid burst. `lowbattery=1` is a **provisional** interpretation of the payload flags. 
 
-The Linux build uses CMake and the sources under `src/`. Recorded-capture tests are optional when `captures.log` is absent.
+With `--raw`, stdout also includes each capture's `level:duration_us` intervals, including captures that did not decode. Diagnostic radio information and edge-loss warnings go to stderr. Override defaults with `--spi PATH`, `--gpiochip PATH`, and `--gdo OFFSET`. 
+
+GPIO events have kernel monotonic timestamps, so userspace scheduling delay does not directly affect measured pulse widths. A 10 ms edge-free interval ends a capture. The unbounded final level is capped for decoding, and a long idle-low gap is normalized to the decoder's preamble-gap range. Lost edges (detected by event sequence numbers) cause the partial capture to be discarded.

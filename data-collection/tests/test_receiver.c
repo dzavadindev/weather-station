@@ -3,6 +3,7 @@
 #undef main
 
 #include <assert.h>
+#include <sqlite3.h>
 
 static struct dedup_state dedup;
 
@@ -42,6 +43,12 @@ int main(void)
     FILE *readings = tmpfile();
     assert(readings);
     dedup.output = readings;
+    char database_path[] = "/tmp/weather-receiver-XXXXXX";
+    int fd = mkstemp(database_path);
+    assert(fd >= 0);
+    assert(close(fd) == 0);
+    dedup.storage = storage_open(database_path);
+    assert(dedup.storage);
     oregon_v3_packet_t packet;
     for (unsigned i = 0; i < 24; ++i) bit(&wave, 1);
     for (unsigned i = 0; i < 4; ++i) bit(&wave, i & 1);
@@ -136,6 +143,18 @@ int main(void)
     assert(fgets(line, sizeof(line), readings));
     assert(strstr(line, "channel_code=2 rolling_id=0x6E"));
     assert(strstr(line, "flags=0x8 lowbattery=1"));
+    storage_close(dedup.storage);
+    sqlite3 *db = NULL;
+    assert(sqlite3_open_v2(database_path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+    sqlite3_stmt *stmt = NULL;
+    assert(sqlite3_prepare_v2(db, "SELECT COUNT(*), SUM(lowbattery) FROM readings",
+                              -1, &stmt, NULL) == SQLITE_OK);
+    assert(sqlite3_step(stmt) == SQLITE_ROW);
+    assert(sqlite3_column_int(stmt, 0) == 4); // Three repeats produced one row.
+    assert(sqlite3_column_int(stmt, 1) == 3);
+    assert(sqlite3_finalize(stmt) == SQLITE_OK);
+    assert(sqlite3_close(db) == SQLITE_OK);
+    assert(unlink(database_path) == 0);
     fclose(readings);
     puts("GPIO edge-to-pulse test passed");
     return 0;

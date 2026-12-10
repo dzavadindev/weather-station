@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "oregon_v3.h"
+#include "storage.h"
 
 #define RADIO_XOSC_HZ 26000000U
 #define RADIO_CENTER_HZ 433920000U
@@ -47,6 +48,7 @@ struct pending_reading {
 struct dedup_state {
     struct pending_reading pending[SENSOR_KEYS];
     FILE *output;
+    storage_t *storage;
 };
 
 static int spi_transfer(int fd, const uint8_t *tx, uint8_t *rx, size_t length)
@@ -209,6 +211,14 @@ static int print_packet(
 
 static int emit_reading(struct dedup_state *state, struct pending_reading *reading)
 {
+    if (state->storage && storage_save_reading(
+            state->storage,
+            &reading->packet,
+            reading->timestamp_ms,
+            low_battery(&reading->packet)) < 0) {
+        fprintf(stderr, "save reading: %s\n", storage_error(state->storage));
+        return -1;
+    }
     if (print_packet(
             state->output,
             "reading",
@@ -388,11 +398,12 @@ static int on_edge(
     return 0;
 }
 
-static int run_receiver(int gpio_fd, bool raw, FILE *packet_log)
+static int run_receiver(int gpio_fd, bool raw, FILE *packet_log, storage_t *storage)
 {
     struct capture capture = {0};
     static struct dedup_state dedup = {0};
     dedup.output = stdout;
+    dedup.storage = storage;
     uint32_t last_seqno = 0;
 
     for (;;) {
@@ -449,7 +460,7 @@ static void usage(const char *name)
 {
     fprintf(
         stderr,
-        "Usage: %s [--spi PATH] [--gpiochip PATH] [--gdo OFFSET] [--packet-log PATH] [--raw]\n",
+        "Usage: %s [--spi PATH] [--gpiochip PATH] [--gdo OFFSET] [--database PATH] [--packet-log PATH] [--raw]\n",
         name);
 }
 
@@ -457,6 +468,7 @@ int main(int argc, char **argv)
 {
     const char *spi_path = "/dev/spidev0.0", *gpio_path = "/dev/gpiochip0";
     const char *packet_log_path = NULL;
+    const char *database_path = "collector.sqlite3";
     unsigned offset = 25;
     bool raw = false;
 
@@ -466,6 +478,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--spi") && i + 1 < argc) spi_path = argv[++i];
         else if (!strcmp(argv[i], "--gpiochip") && i + 1 < argc) gpio_path = argv[++i];
         else if (!strcmp(argv[i], "--packet-log") && i + 1 < argc) packet_log_path = argv[++i];
+        else if (!strcmp(argv[i], "--database") && i + 1 < argc) database_path = argv[++i];
         else if (!strcmp(argv[i], "--gdo") && i + 1 < argc) {
             char *end;
             errno = 0;
@@ -507,8 +520,17 @@ int main(int argc, char **argv)
         close(radio);
         return 1;
     }
-    int result = run_receiver(gpio, raw, packet_log);
+    storage_t *storage = storage_open(database_path);
+    if (!storage) {
+        if (packet_log) fclose(packet_log);
+        close(gpio);
+        close(radio);
+        return 1;
+    }
+    fprintf(stderr, "Saving readings to %s\n", database_path);
+    int result = run_receiver(gpio, raw, packet_log, storage);
 
+    storage_close(storage);
     if (packet_log && fclose(packet_log) == EOF) { perror("close packet log"); result = -1; }
     close(gpio);
     close(radio);
