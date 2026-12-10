@@ -5,6 +5,7 @@
 !.env.example
 !.env.*.example
 *.local
+*.sqlite3*
 
 # Editor / OS artifacts
 .idea/
