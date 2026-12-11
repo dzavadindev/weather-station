@@ -6,14 +6,20 @@
 #define TOTAL_BITS (PREAMBLE_BITS + SYNC_BITS + 4u * PAYLOAD_NIBBLES)
 
 typedef struct {
-    size_t start, next;
-    uint64_t begin, end;
+    size_t start;
+    size_t next;
+    uint64_t begin;
+    uint64_t end;
     uint8_t level;
 } pulse_run_t;
 
 /* Treat adjacent entries of the same level as one continuous pulse. */
-static int read_run(const oregon_v3_pulse_t *pulses, size_t count,
-                    size_t start, uint64_t begin, pulse_run_t *run)
+static int read_run(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    size_t start,
+    uint64_t begin,
+    pulse_run_t *run)
 {
     size_t i = start;
     uint64_t end = begin;
@@ -47,8 +53,11 @@ static int preceding_gap(const oregon_v3_pulse_t *pulses, size_t i)
     return length >= 2800u;
 }
 
-static int preamble_period(const oregon_v3_pulse_t *pulses, size_t count,
-                           size_t start, uint64_t *span)
+static int preamble_period(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    size_t start,
+    uint64_t *span)
 {
     pulse_run_t high, low;
     uint64_t t = 0, last_rise = 0;
@@ -83,8 +92,11 @@ static int near(uint64_t actual, uint64_t expected, uint64_t tolerance)
                                expected - actual <= tolerance;
 }
 
-static int sample(const oregon_v3_pulse_t *pulses, size_t count,
-                  pulse_run_t *run, uint64_t time)
+static int sample(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    pulse_run_t *run,
+    uint64_t time)
 {
     while (time >= run->end) {
         if (!read_run(pulses, count, run->next, run->end, run)) return 0;
@@ -92,9 +104,13 @@ static int sample(const oregon_v3_pulse_t *pulses, size_t count,
     return run->end - run->begin <= 1500u;
 }
 
-static int decode_burst(const oregon_v3_pulse_t *pulses, size_t count,
-                        size_t start, uint64_t span, oregon_v3_packet_t *packet,
-                        size_t *end_index)
+static int decode_burst(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    size_t start,
+    uint64_t span,
+    oregon_v3_packet_t *packet,
+    size_t *end_index)
 {
     pulse_run_t run, first, previous;
     uint8_t n[PAYLOAD_NIBBLES] = {0};
@@ -132,10 +148,12 @@ static int decode_burst(const oregon_v3_pulse_t *pulses, size_t count,
     if ((packet->type & 0xF0FFu) != 0xF024u ||
         n[8] > 9u || n[9] > 9u || n[10] > 9u ||
         n[12] > 9u || n[13] > 9u) return 0;
-    for (bit = 0; bit < 15u; ++bit) checksum += n[bit];
+    for (bit = 0; bit < 15u; ++bit)
+        checksum += n[bit];
     if ((checksum & 255u) != (unsigned)(n[15] | (n[16] << 4))) return 0;
     temperature = 100 * n[10] + 10 * n[9] + n[8];
-    if (n[11] & 8u) temperature = -temperature;
+    if (n[11] & 8u)
+        temperature = -temperature;
     if (temperature < -500 || temperature > 700 || 10u * n[13] + n[12] > 100u)
         return 0;
     packet->channel_code = n[4];
@@ -143,14 +161,18 @@ static int decode_burst(const oregon_v3_pulse_t *pulses, size_t count,
     packet->flags = n[7];
     packet->temperature_tenths = (int16_t)temperature;
     packet->humidity_percent = (uint8_t)(10u * n[13] + n[12]);
-    for (bit = 0; bit < PAYLOAD_NIBBLES; ++bit) packet->nibbles[bit] = n[bit];
+    for (bit = 0; bit < PAYLOAD_NIBBLES; ++bit)
+        packet->nibbles[bit] = n[bit];
     *end_index = run.next;
     return 1;
 }
 
-static size_t decode_packets(const oregon_v3_pulse_t *pulses, size_t count,
-                             oregon_v3_packet_t *packets, uint64_t *offsets_us,
-                             size_t packet_capacity)
+static size_t decode_packets(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    oregon_v3_packet_t *packets,
+    uint64_t *offsets_us,
+    size_t packet_capacity)
 {
     size_t i, written = 0;
     if (!pulses || !packets || packet_capacity == 0u) return 0;
@@ -164,25 +186,33 @@ static size_t decode_packets(const oregon_v3_pulse_t *pulses, size_t count,
             !decode_burst(pulses, count, i, span, &packet, &end_index)) continue;
         if (offsets_us) {
             uint64_t offset = 0;
-            for (size_t j = 0; j < i; ++j) offset += pulses[j].duration_us;
+            for (size_t j = 0; j < i; ++j)
+                offset += pulses[j].duration_us;
             offsets_us[written] = offset;
         }
         packets[written++] = packet;
         /* Do not search for a second candidate inside the decoded burst. */
-        if (end_index > i + 1u) i = end_index - 1u;
+        if (end_index > i + 1u)
+            i = end_index - 1u;
     }
     return written;
 }
 
-size_t oregon_v3_decode(const oregon_v3_pulse_t *pulses, size_t count,
-                        oregon_v3_packet_t *packets, size_t packet_capacity)
+size_t oregon_v3_decode(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    oregon_v3_packet_t *packets,
+    size_t packet_capacity)
 {
     return decode_packets(pulses, count, packets, NULL, packet_capacity);
 }
 
-size_t oregon_v3_decode_timed(const oregon_v3_pulse_t *pulses, size_t count,
-                              oregon_v3_packet_t *packets, uint64_t *offsets_us,
-                              size_t packet_capacity)
+size_t oregon_v3_decode_timed(
+    const oregon_v3_pulse_t *pulses,
+    size_t count,
+    oregon_v3_packet_t *packets,
+    uint64_t *offsets_us,
+    size_t packet_capacity)
 {
     if (!offsets_us) return 0;
     return decode_packets(pulses, count, packets, offsets_us, packet_capacity);

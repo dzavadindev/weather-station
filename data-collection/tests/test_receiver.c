@@ -61,11 +61,18 @@ int main(void)
     };
     assert(on_edge(&wave.captured, &end, false, NULL, &dedup) == 0);
     uint64_t offset_us;
-    assert(oregon_v3_decode_timed(wave.captured.pulses, wave.captured.count,
-                                  &packet, &offset_us, 1) == 1);
+    assert(oregon_v3_decode_timed(
+        wave.captured.pulses,
+        wave.captured.count,
+        &packet,
+        &offset_us,
+        1) == 1);
     assert(offset_us == 3500u);
-    assert(packet_timestamp_ms(&wave.captured, offset_us,
-                               1700000000200000000ULL, 1200000000ULL) == 1700000000000ULL);
+    assert(packet_timestamp_ms(
+        &wave.captured,
+        offset_us,
+        1700000000200000000ULL,
+        1200000000ULL) == 1700000000000ULL);
     assert(packet.rolling_id == 0x6E);
     assert(packet.temperature_tenths == 268);
     assert(packet.humidity_percent == 46);
@@ -147,8 +154,12 @@ int main(void)
     sqlite3 *db = NULL;
     assert(sqlite3_open_v2(database_path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
     sqlite3_stmt *stmt = NULL;
-    assert(sqlite3_prepare_v2(db, "SELECT COUNT(*), SUM(lowbattery) FROM readings",
-                              -1, &stmt, NULL) == SQLITE_OK);
+    assert(sqlite3_prepare_v2(
+        db,
+        "SELECT COUNT(*), SUM(lowbattery) FROM readings",
+        -1,
+        &stmt,
+        NULL) == SQLITE_OK);
     assert(sqlite3_step(stmt) == SQLITE_ROW);
     assert(sqlite3_column_int(stmt, 0) == 4); // Three repeats produced one row.
     assert(sqlite3_column_int(stmt, 1) == 3);

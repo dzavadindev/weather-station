@@ -16,7 +16,9 @@ typedef struct {
  */
 typedef struct {
     uint16_t type;
-    uint8_t channel_code, rolling_id, flags;
+    uint8_t channel_code;
+    uint8_t rolling_id;
+    uint8_t flags;
     int16_t temperature_tenths;
     uint8_t humidity_percent;
     uint8_t nibbles[17];

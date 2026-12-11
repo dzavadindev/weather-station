@@ -24,13 +24,15 @@ static void sql_error(storage_t *storage, const char *operation, int code)
         sizeof(storage->error),
         "%s: %s (%d)",
         operation,
-        sqlite3_errmsg(storage->db), code);
+        sqlite3_errmsg(storage->db),
+        code);
 }
 
 static int exec_sql(storage_t *storage, const char *sql, const char *operation)
 {
     int rc = sqlite3_exec(storage->db, sql, NULL, NULL, NULL);
-    if (rc != SQLITE_OK) sql_error(storage, operation, rc);
+    if (rc != SQLITE_OK)
+        sql_error(storage, operation, rc);
     return rc == SQLITE_OK ? 0 : -1;
 }
 
@@ -68,7 +70,11 @@ static int prepare(storage_t *storage, const char *sql, sqlite3_stmt **stmt)
     return rc == SQLITE_OK ? 0 : -1;
 }
 
-static int wal_mode(void *result, int columns, char **values, char **names)
+static int wal_mode(
+    void *result,
+    int columns,
+    char **values,
+    char **names)
 {
     (void)names;
     if (columns == 1 && values[0] && strcmp(values[0], "wal") == 0)
@@ -101,27 +107,38 @@ storage_t *storage_open(const char *path)
         goto fail;
     if (strcmp(path, ":memory:") != 0 && path[0] != '\0') {
         int wal = 0;
-        rc = sqlite3_exec(storage->db, "PRAGMA journal_mode=WAL", wal_mode, &wal, NULL);
+        rc = sqlite3_exec(
+            storage->db,
+            "PRAGMA journal_mode=WAL",
+            wal_mode,
+            &wal,
+            NULL);
         if (rc != SQLITE_OK) {
             sql_error(storage, "enable WAL", rc);
             goto fail;
         }
         if (!wal) {
-            snprintf(storage->error, sizeof(storage->error), "enable WAL: database did not enter WAL mode");
+            snprintf(
+                storage->error,
+                sizeof(storage->error),
+                "enable WAL: database did not enter WAL mode");
             goto fail;
         }
     }
 
     if (exec_sql(storage, "PRAGMA synchronous=FULL", "enable full synchronous mode") < 0 ||
-        exec_sql(storage,
+        exec_sql(
+            storage,
             "CREATE TABLE IF NOT EXISTS devices ("
             "id INTEGER PRIMARY KEY,"
             "uuid TEXT NOT NULL UNIQUE,"
             "channel_code INT NOT NULL,"
             "rolling_id INT NOT NULL,"
             "label TEXT,"
-            "UNIQUE(channel_code, rolling_id))", "create devices table") < 0 ||
-        exec_sql(storage,
+            "UNIQUE(channel_code, rolling_id))",
+            "create devices table") < 0 ||
+        exec_sql(
+            storage,
             "CREATE TABLE IF NOT EXISTS readings ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT,"
             "device_id INTEGER NOT NULL REFERENCES devices(id),"
@@ -131,15 +148,21 @@ storage_t *storage_open(const char *path)
             "lowbattery INTEGER NOT NULL CHECK(lowbattery IN (0, 1)),"
             "raw_flags INTEGER NOT NULL CHECK(raw_flags BETWEEN 0 AND 15),"
             "payload_hex TEXT NOT NULL CHECK(length(payload_hex) = 17 AND "
-            "payload_hex NOT GLOB '*[^0-9A-F]*'))", "create readings table") < 0 ||
-        prepare(storage, "SELECT id FROM devices WHERE channel_code=? AND rolling_id=?",
-                &storage->find_device) < 0 ||
-        prepare(storage, "INSERT INTO devices(uuid, channel_code, rolling_id) VALUES(?, ?, ?)",
-                &storage->insert_device) < 0 ||
-        prepare(storage,
-                "INSERT INTO readings(device_id, timestamp_ms, temperature_tenths, "
-                "humidity_percent, lowbattery, raw_flags, payload_hex) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                &storage->insert_reading) < 0)
+            "payload_hex NOT GLOB '*[^0-9A-F]*'))",
+            "create readings table") < 0 ||
+        prepare(
+            storage,
+            "SELECT id FROM devices WHERE channel_code=? AND rolling_id=?",
+            &storage->find_device) < 0 ||
+        prepare(
+            storage,
+            "INSERT INTO devices(uuid, channel_code, rolling_id) VALUES(?, ?, ?)",
+            &storage->insert_device) < 0 ||
+        prepare(
+            storage,
+            "INSERT INTO readings(device_id, timestamp_ms, temperature_tenths, "
+            "humidity_percent, lowbattery, raw_flags, payload_hex) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            &storage->insert_reading) < 0)
         goto fail;
     return storage;
 
@@ -157,18 +180,23 @@ static int new_uuid(storage_t *storage, char uuid[37])
         ssize_t n = getrandom(bytes + read_count, sizeof(bytes) - read_count, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
-            snprintf(storage->error, sizeof(storage->error), "getrandom for UUID: %s",
-                     n < 0 ? strerror(errno) : "no random bytes returned");
+            snprintf(
+                storage->error,
+                sizeof(storage->error),
+                "getrandom for UUID: %s",
+                n < 0 ? strerror(errno) : "no random bytes returned");
             return -1;
         }
         read_count += (size_t)n;
     }
     bytes[6] = (unsigned char)((bytes[6] & 0x0f) | 0x40);
     bytes[8] = (unsigned char)((bytes[8] & 0x3f) | 0x80);
-    snprintf(uuid, 37,
-             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+    snprintf(
+        uuid,
+        37,
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        bytes[0],bytes[1],bytes[2],bytes[3],bytes[4],bytes[5],bytes[6],bytes[7],
+        bytes[8],bytes[9],bytes[10],bytes[11],bytes[12],bytes[13],bytes[14],bytes[15]);
     return 0;
 }
 
@@ -186,7 +214,12 @@ static int device_id(
     rc = sqlite3_step(stmt);
     if (rc == SQLITE_ROW)
         *id = sqlite3_column_int64(stmt, 0);
-    if (finish_stmt(storage, stmt, rc, rc == SQLITE_ROW ? SQLITE_ROW : SQLITE_DONE, "find device") < 0)
+    if (finish_stmt(
+            storage,
+            stmt,
+            rc,
+            rc == SQLITE_ROW ? SQLITE_ROW : SQLITE_DONE,
+            "find device") < 0)
         return -1;
     if (rc == SQLITE_ROW)
         return 0;
@@ -217,14 +250,21 @@ int storage_save_reading(
     if (!storage) return -1;
     storage->error[0] = '\0';
     if (!packet || timestamp_ms > INT64_MAX || packet->flags > 15) {
-        snprintf(storage->error, sizeof(storage->error), "invalid reading (packet, timestamp or flags)");
+        snprintf(
+            storage->error,
+            sizeof(storage->error),
+            "invalid reading (packet, timestamp or flags)");
         return -1;
     }
     char payload[18];
     static const char hex[] = "0123456789ABCDEF";
     for (size_t i = 0; i < 17; ++i) {
         if (packet->nibbles[i] > 15) {
-            snprintf(storage->error, sizeof(storage->error), "invalid payload nibble at index %zu", i);
+            snprintf(
+                storage->error,
+                sizeof(storage->error),
+                "invalid payload nibble at index %zu",
+                i);
             return -1;
         }
         payload[i] = hex[packet->nibbles[i]];
@@ -239,12 +279,18 @@ int storage_save_reading(
 
     sqlite3_stmt *stmt = storage->insert_reading;
     int rc = sqlite3_bind_int64(stmt, 1, id);
-    if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 2, (sqlite3_int64)timestamp_ms);
-    if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 3, packet->temperature_tenths);
-    if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 4, packet->humidity_percent);
-    if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 5, lowbattery ? 1 : 0);
-    if (rc == SQLITE_OK) rc = sqlite3_bind_int(stmt, 6, packet->flags);
-    if (rc == SQLITE_OK) rc = sqlite3_bind_text(stmt, 7, payload, 17, SQLITE_TRANSIENT);
+    if (rc == SQLITE_OK)
+        rc = sqlite3_bind_int64(stmt, 2, (sqlite3_int64)timestamp_ms);
+    if (rc == SQLITE_OK)
+        rc = sqlite3_bind_int(stmt, 3, packet->temperature_tenths);
+    if (rc == SQLITE_OK)
+        rc = sqlite3_bind_int(stmt, 4, packet->humidity_percent);
+    if (rc == SQLITE_OK)
+        rc = sqlite3_bind_int(stmt, 5, lowbattery ? 1 : 0);
+    if (rc == SQLITE_OK)
+        rc = sqlite3_bind_int(stmt, 6, packet->flags);
+    if (rc == SQLITE_OK)
+        rc = sqlite3_bind_text(stmt, 7, payload, 17, SQLITE_TRANSIENT);
     if (rc != SQLITE_OK) {
         finish_stmt(storage, stmt, rc, SQLITE_OK, "bind reading");
         goto rollback;
@@ -286,7 +332,11 @@ void storage_close(storage_t *storage)
     if (storage->db) {
         int rc = sqlite3_close(storage->db);
         if (rc != SQLITE_OK)
-            fprintf(stderr, "storage_close: %s (%d)\n", sqlite3_errmsg(storage->db), rc);
+            fprintf(
+                stderr,
+                "storage_close: %s (%d)\n",
+                sqlite3_errmsg(storage->db),
+                rc);
     }
     free(storage);
 }

@@ -46,10 +46,14 @@ static void check_uuid(const unsigned char *uuid)
     assert(strchr("89ab", uuid[19]) != NULL);
 }
 
-static void check_rows(sqlite3 *db, const char *first_uuid, const char *second_uuid,
-                       int expect_fifth)
+static void check_rows(
+    sqlite3 *db,
+    const char *first_uuid,
+    const char *second_uuid,
+    int expect_fifth)
 {
-    sqlite3_stmt *stmt = query(db,
+    sqlite3_stmt *stmt = query(
+        db,
         "SELECT id, uuid, channel_code, rolling_id, label FROM devices ORDER BY id");
     assert(sqlite3_step(stmt) == SQLITE_ROW);
     assert(sqlite3_column_int(stmt, 0) == 1);
@@ -114,8 +118,12 @@ int main(void)
     assert(strlen(storage_error(storage)) > 0);
 
     oregon_v3_packet_t packet = {
-        .type = 0xf824, .channel_code = 2, .rolling_id = 0x6e, .flags = 10,
-        .temperature_tenths = 268, .humidity_percent = 46,
+        .type = 0xf824,
+        .channel_code = 2,
+        .rolling_id = 0x6e,
+        .flags = 10,
+        .temperature_tenths = 268,
+        .humidity_percent = 46,
         .nibbles = {15, 8, 2, 4, 2, 14, 6, 0, 8, 6, 2, 0, 6, 4, 10, 7, 5}
     };
     assert(storage_save_reading(storage, &packet, 1700000000000ULL, true) == 0);
@@ -145,10 +153,18 @@ int main(void)
     stmt = query(db, "SELECT uuid FROM devices ORDER BY id");
     assert(sqlite3_step(stmt) == SQLITE_ROW);
     char first_uuid[37];
-    snprintf(first_uuid, sizeof(first_uuid), "%s", (const char *)sqlite3_column_text(stmt, 0));
+    snprintf(
+        first_uuid,
+        sizeof(first_uuid),
+        "%s",
+        (const char *)sqlite3_column_text(stmt, 0));
     assert(sqlite3_step(stmt) == SQLITE_ROW);
     char second_uuid[37];
-    snprintf(second_uuid, sizeof(second_uuid), "%s", (const char *)sqlite3_column_text(stmt, 0));
+    snprintf(
+        second_uuid,
+        sizeof(second_uuid),
+        "%s",
+        (const char *)sqlite3_column_text(stmt, 0));
     assert(sqlite3_finalize(stmt) == SQLITE_OK);
     check_rows(db, first_uuid, second_uuid, 0);
     assert(sqlite3_close(db) == SQLITE_OK);
@@ -179,8 +195,10 @@ int main(void)
     assert(snprintf(shm_path, sizeof(shm_path), "%s-shm", path) > 0);
     assert(unlink(path) == 0);
     /* SQLite normally removes these on last close; these names belong to this temp DB. */
-    if (unlink(wal_path) != 0) assert(access(wal_path, F_OK) != 0);
-    if (unlink(shm_path) != 0) assert(access(shm_path, F_OK) != 0);
+    if (unlink(wal_path) != 0)
+        assert(access(wal_path, F_OK) != 0);
+    if (unlink(shm_path) != 0)
+        assert(access(shm_path, F_OK) != 0);
     puts("storage tests passed");
     return 0;
 }
