@@ -11,7 +11,11 @@ typedef struct {
     size_t count;
 } waveform_t;
 
-static void add(waveform_t *wave, unsigned level, uint32_t duration, int split)
+static void add(
+    waveform_t *wave,
+    unsigned level,
+    uint32_t duration,
+    int split)
 {
     assert(wave->count + (split ? 2u : 1u) <= MAX_PULSES);
     if (split) {
@@ -31,16 +35,21 @@ static void frame(waveform_t *wave, const uint8_t n[17], int split)
 {
     unsigned i, j;
     add(wave, 0, 3500u, split);
-    for (i = 0; i < 24u; ++i) bit(wave, 1, split);
-    for (i = 0; i < 4u; ++i) bit(wave, i & 1u, split);
-    for (i = 0; i < 17u; ++i)
-        for (j = 0; j < 4u; ++j) bit(wave, (n[i] >> j) & 1u, split);
+    for (i = 0; i < 24u; ++i)
+        bit(wave, 1, split);
+    for (i = 0; i < 4u; ++i)
+        bit(wave, i & 1u, split);
+    for (i = 0; i < 17u; ++i) {
+        for (j = 0; j < 4u; ++j)
+            bit(wave, (n[i] >> j) & 1u, split);
+    }
 }
 
 static void checksum(uint8_t n[17])
 {
     unsigned i, sum = 0;
-    for (i = 0; i < 15u; ++i) sum += n[i];
+    for (i = 0; i < 15u; ++i)
+        sum += n[i];
     n[15] = (uint8_t)(sum & 15u);
     n[16] = (uint8_t)((sum >> 4) & 15u);
 }
@@ -58,7 +67,8 @@ static void synthetic_tests(void)
 
     frame(&wave, example, 1); /* Split every half-bit into adjacent equal-level entries. */
     frame_end = wave.count;
-    for (i = 0; i < 16u; ++i) bit(&wave, (0xDEADu >> i) & 1u, 1);
+    for (i = 0; i < 16u; ++i)
+        bit(&wave, (0xDEADu >> i) & 1u, 1);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 1);
     assert(out[0].type == 0xF824 && out[0].channel_code == 2);
     assert(out[0].rolling_id == 0x6E && out[0].flags == 0);
@@ -83,31 +93,55 @@ static void synthetic_tests(void)
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 1);
 
     memcpy(n, example, sizeof(n));
-    n[11] = 8; n[0] = 0xF; n[1] = 0xA; checksum(n);
-    wave = (waveform_t){0}; frame(&wave, n, 0);
+    n[11] = 8;
+    n[0] = 0xF;
+    n[1] = 0xA;
+    checksum(n);
+    wave = (waveform_t){0};
+    frame(&wave, n, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 1);
     assert(out[0].type == 0xFA24 && out[0].temperature_tenths == -268);
 
-    memcpy(n, example, sizeof(n)); n[8] = 9; /* Wrong checksum. */
-    wave = (waveform_t){0}; frame(&wave, n, 0);
+    memcpy(n, example, sizeof(n));
+    n[8] = 9; /* Wrong checksum. */
+    wave = (waveform_t){0};
+    frame(&wave, n, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 0);
-    memcpy(n, example, sizeof(n)); n[0] = 0xE; checksum(n);
-    wave = (waveform_t){0}; frame(&wave, n, 0);
+    memcpy(n, example, sizeof(n));
+    n[0] = 0xE;
+    checksum(n);
+    wave = (waveform_t){0};
+    frame(&wave, n, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 0);
-    memcpy(n, example, sizeof(n)); n[8] = 0xA; checksum(n);
-    wave = (waveform_t){0}; frame(&wave, n, 0);
+    memcpy(n, example, sizeof(n));
+    n[8] = 0xA;
+    checksum(n);
+    wave = (waveform_t){0};
+    frame(&wave, n, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 0);
-    memcpy(n, example, sizeof(n)); n[13] = 0xA; checksum(n);
-    wave = (waveform_t){0}; frame(&wave, n, 0);
+    memcpy(n, example, sizeof(n));
+    n[13] = 0xA;
+    checksum(n);
+    wave = (waveform_t){0};
+    frame(&wave, n, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 0);
-    memcpy(n, example, sizeof(n)); n[13] = 9; n[12] = 9; checksum(n);
-    wave = (waveform_t){0}; frame(&wave, n, 0);
+    memcpy(n, example, sizeof(n));
+    n[13] = 9;
+    n[12] = 9;
+    checksum(n);
+    wave = (waveform_t){0};
+    frame(&wave, n, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 1);
-    n[13] = 9; n[12] = 9; n[10] = 8; checksum(n);
-    wave = (waveform_t){0}; frame(&wave, n, 0);
+    n[13] = 9;
+    n[12] = 9;
+    n[10] = 8;
+    checksum(n);
+    wave = (waveform_t){0};
+    frame(&wave, n, 0);
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 0);
 
-    wave = (waveform_t){0}; frame(&wave, example, 0);
+    wave = (waveform_t){0};
+    frame(&wave, example, 0);
     wave.pulses[0].duration_us = 2700;
     assert(oregon_v3_decode(wave.pulses, wave.count, out, 4) == 0);
     wave.pulses[0].duration_us = 3500;
@@ -158,14 +192,29 @@ static void capture_tests(void)
             capture = frame;
             wave = (waveform_t){0};
             started = 0;
-        } else if (sscanf(line, "START,%u,%lu,%u,%lu", &frame, &time, &level, &ignored) == 4 &&
+        } else if (sscanf(
+                       line,
+                       "START,%u,%lu,%u,%lu",
+                       &frame,
+                       &time,
+                       &level,
+                       &ignored) == 4 &&
                    frame == capture) {
-            prior_time = time; prior_level = level; started = 1;
-        } else if (sscanf(line, "EDGE,%u,%lu,%u,%lu", &frame, &time, &level, &ignored) == 4 &&
+            prior_time = time;
+            prior_level = level;
+            started = 1;
+        } else if (sscanf(
+                       line,
+                       "EDGE,%u,%lu,%u,%lu",
+                       &frame,
+                       &time,
+                       &level,
+                       &ignored) == 4 &&
                    started && frame == capture) {
             assert(time > prior_time && time - prior_time == ignored);
             add(&wave, prior_level, (uint32_t)(time - prior_time), 0);
-            prior_time = time; prior_level = level;
+            prior_time = time;
+            prior_level = level;
         }
     }
     assert(capture == 4);

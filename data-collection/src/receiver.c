@@ -51,7 +51,11 @@ struct dedup_state {
     storage_t *storage;
 };
 
-static int spi_transfer(int fd, const uint8_t *tx, uint8_t *rx, size_t length)
+static int spi_transfer(
+    int fd,
+    const uint8_t *tx,
+    uint8_t *rx,
+    size_t length)
 {
     struct spi_ioc_transfer transfer = {
         .tx_buf = (uintptr_t)tx,
@@ -151,7 +155,10 @@ static int request_edges(const char *path, unsigned offset)
     struct gpio_v2_line_request req = {0};
     struct gpiochip_info info = {0};
     int chip = open(path, O_RDONLY | O_CLOEXEC);
-    if (chip < 0) { perror(path); return -1; }
+    if (chip < 0) {
+        perror(path);
+        return -1;
+    }
 
     if (ioctl(chip, GPIO_GET_CHIPINFO_IOCTL, &info) < 0) {
         perror("GPIO chip info");
@@ -196,13 +203,20 @@ static int print_packet(
     uint64_t timestamp_ms,
     bool include_battery)
 {
-    if (fprintf(stream,
-                "%s timestamp_ms=%" PRIu64 " type=0x%04X channel_code=%u rolling_id=0x%02X "
-                "temperature_tenths=%d humidity_percent=%u flags=0x%X",
-                kind, timestamp_ms, p->type, p->channel_code, p->rolling_id,
-                p->temperature_tenths, p->humidity_percent, p->flags) < 0) return -1;
-    if (include_battery && fprintf(stream, " lowbattery=%u", low_battery(p) ? 1u : 0u) < 0)
-        return -1;
+    if (fprintf(
+            stream,
+            "%s timestamp_ms=%" PRIu64 " type=0x%04X channel_code=%u rolling_id=0x%02X "
+            "temperature_tenths=%d humidity_percent=%u flags=0x%X",
+            kind,
+            timestamp_ms,
+            p->type,
+            p->channel_code,
+            p->rolling_id,
+            p->temperature_tenths,
+            p->humidity_percent,
+            p->flags) < 0) return -1;
+    if (include_battery &&
+        fprintf(stream, " lowbattery=%u", low_battery(p) ? 1u : 0u) < 0) return -1;
     if (fputs(" nibbles=", stream) == EOF) return -1;
     for (size_t i = 0; i < sizeof(p->nibbles); ++i)
         if (fputc("0123456789ABCDEF"[p->nibbles[i]], stream) == EOF) return -1;
@@ -223,7 +237,8 @@ static int emit_reading(struct dedup_state *state, struct pending_reading *readi
             state->output,
             "reading",
             &reading->packet,
-            reading->timestamp_ms, true) < 0) {
+            reading->timestamp_ms,
+            true) < 0) {
         perror("write deduplicated reading");
         return -1;
     }
@@ -285,14 +300,21 @@ static int show_capture(
     if (raw) {
         printf("capture pulses=%zu", capture->count);
         for (size_t i = 0; i < capture->count; ++i)
-            printf(" %u:%" PRIu32, capture->pulses[i].level, capture->pulses[i].duration_us);
+            printf(
+                " %u:%" PRIu32,
+                capture->pulses[i].level,
+                capture->pulses[i].duration_us);
         putchar('\n');
     }
 
     oregon_v3_packet_t packets[MAX_PACKETS];
     uint64_t offsets_us[MAX_PACKETS];
-    size_t count = oregon_v3_decode_timed(capture->pulses, capture->count,
-                                          packets, offsets_us, MAX_PACKETS);
+    size_t count = oregon_v3_decode_timed(
+        capture->pulses,
+        capture->count,
+        packets,
+        offsets_us,
+        MAX_PACKETS);
     if (count) {
         struct timespec wall, mono;
         if (clock_gettime(CLOCK_REALTIME, &wall) < 0 ||
@@ -303,10 +325,17 @@ static int show_capture(
         uint64_t wall_ns = (uint64_t)wall.tv_sec * 1000000000ULL + wall.tv_nsec;
         uint64_t mono_ns = (uint64_t)mono.tv_sec * 1000000000ULL + mono.tv_nsec;
         for (size_t i = 0; i < count; ++i) {
-            uint64_t timestamp_ms = packet_timestamp_ms(capture, offsets_us[i],
-                                                        wall_ns, mono_ns);
-            if (packet_log && print_packet(packet_log, "OS v3", &packets[i],
-                                           timestamp_ms, false) < 0) {
+            uint64_t timestamp_ms = packet_timestamp_ms(
+                capture,
+                offsets_us[i],
+                wall_ns,
+                mono_ns);
+            if (packet_log && print_packet(
+                    packet_log,
+                    "OS v3",
+                    &packets[i],
+                    timestamp_ms,
+                    false) < 0) {
                 perror("write decoded packet");
                 return -1;
             }
@@ -347,7 +376,9 @@ static int finish_capture(
             if (now > capture->last_ns) {
                 uint64_t us = (now - capture->last_ns) / 1000;
 
-                if (us > END_PULSE_US) us = END_PULSE_US;
+                if (us > END_PULSE_US) {
+                    us = END_PULSE_US;
+                }
                 append_pulse(capture, us * 1000);
             }
         }
@@ -372,8 +403,9 @@ static int on_edge(
         if (interval >= IDLE_NS || capture->count == CAPTURE_PULSES) {
             // A long idle interval separates bursts. The decoder expects a
             // 2.8-4.2 ms low preamble gap, even if the actual idle is longer.
-            if (capture->count == CAPTURE_PULSES)
+            if (capture->count == CAPTURE_PULSES) {
                 fprintf(stderr, "Pulse buffer full; capture may be truncated\n");
+            }
             if (finish_capture(capture, raw, packet_log, dedup) < 0) return -1;
         } else {
             append_pulse(capture, interval);
@@ -398,7 +430,11 @@ static int on_edge(
     return 0;
 }
 
-static int run_receiver(int gpio_fd, bool raw, FILE *packet_log, storage_t *storage)
+static int run_receiver(
+    int gpio_fd,
+    bool raw,
+    FILE *packet_log,
+    storage_t *storage)
 {
     struct capture capture = {0};
     static struct dedup_state dedup = {0};
@@ -417,7 +453,11 @@ static int run_receiver(int gpio_fd, bool raw, FILE *packet_log, storage_t *stor
         struct pollfd pfd = {.fd = gpio_fd, .events = POLLIN};
         int ready = poll(&pfd, 1, 10);
 
-        if (ready < 0) { if (errno == EINTR) continue; perror("poll GDO0"); return -1; }
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            perror("poll GDO0");
+            return -1;
+        }
 
         if (ready == 0) {
             if (capture.active && finish_capture(&capture, raw, packet_log, &dedup) < 0) return -1;
@@ -433,7 +473,8 @@ static int run_receiver(int gpio_fd, bool raw, FILE *packet_log, storage_t *stor
         if (bytes < 0) {
             if (errno == EINTR) continue;
             perror("read GDO0 edges");
-            return -1; }
+            return -1;
+        }
 
         if (bytes == 0 || bytes % sizeof(events[0]) != 0) {
             fprintf(stderr, "Invalid GPIO edge read\n");
@@ -473,31 +514,55 @@ int main(int argc, char **argv)
     bool raw = false;
 
     for (int i = 1; i < argc; ++i) {
-        if (!strcmp(argv[i], "--raw")) raw = true;
-        else if (!strcmp(argv[i], "--help")) { usage(argv[0]); return 0; }
-        else if (!strcmp(argv[i], "--spi") && i + 1 < argc) spi_path = argv[++i];
-        else if (!strcmp(argv[i], "--gpiochip") && i + 1 < argc) gpio_path = argv[++i];
-        else if (!strcmp(argv[i], "--packet-log") && i + 1 < argc) packet_log_path = argv[++i];
-        else if (!strcmp(argv[i], "--database") && i + 1 < argc) database_path = argv[++i];
-        else if (!strcmp(argv[i], "--gdo") && i + 1 < argc) {
+        if (!strcmp(argv[i], "--raw")) {
+            raw = true;
+        } else if (!strcmp(argv[i], "--help")) {
+            usage(argv[0]);
+            return 0;
+        } else if (!strcmp(argv[i], "--spi") && i + 1 < argc) {
+            spi_path = argv[++i];
+        } else if (!strcmp(argv[i], "--gpiochip") && i + 1 < argc) {
+            gpio_path = argv[++i];
+        } else if (!strcmp(argv[i], "--packet-log") && i + 1 < argc) {
+            packet_log_path = argv[++i];
+        } else if (!strcmp(argv[i], "--database") && i + 1 < argc) {
+            database_path = argv[++i];
+        } else if (!strcmp(argv[i], "--gdo") && i + 1 < argc) {
             char *end;
             errno = 0;
             unsigned long number = strtoul(argv[++i], &end, 10);
-            if (errno || *end || number > UINT_MAX) { usage(argv[0]); return 2; }
+            if (errno || *end || number > UINT_MAX) {
+                usage(argv[0]);
+                return 2;
+            }
             offset = (unsigned)number;
-        } else { usage(argv[0]); return 2; }
+        } else {
+            usage(argv[0]);
+            return 2;
+        }
     }
 
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     int radio = open_radio(spi_path);
     if (radio < 0) return 1;
-    if (configure_radio(radio) < 0) { close(radio); return 1; }
+    if (configure_radio(radio) < 0) {
+        close(radio);
+        return 1;
+    }
 
     int gpio = request_edges(gpio_path, offset);
-    if (gpio < 0) { close(radio); return 1; }
+    if (gpio < 0) {
+        close(radio);
+        return 1;
+    }
 
-    if (strobe(radio, 0x34) < 0) { close(gpio); close(radio); return 1; } // SRX
+    // SRX
+    if (strobe(radio, 0x34) < 0) {
+        close(gpio);
+        close(radio);
+        return 1;
+    }
     struct timespec delay = {.tv_nsec = 5000000};
     nanosleep(&delay, NULL);
 
@@ -512,7 +577,8 @@ int main(int argc, char **argv)
         "CC1101 MARCSTATE=0x%02X (%s); listening on %s line %u\n",
         state & 0x1f,
         (state & 0x1f) == 0x0d ? "RX" : "not RX",
-        gpio_path, offset);
+        gpio_path,
+        offset);
     FILE *packet_log = packet_log_path ? fopen(packet_log_path, "a") : NULL;
     if (packet_log_path && !packet_log) {
         perror(packet_log_path);
@@ -522,7 +588,9 @@ int main(int argc, char **argv)
     }
     storage_t *storage = storage_open(database_path);
     if (!storage) {
-        if (packet_log) fclose(packet_log);
+        if (packet_log) {
+            fclose(packet_log);
+        }
         close(gpio);
         close(radio);
         return 1;
@@ -531,7 +599,10 @@ int main(int argc, char **argv)
     int result = run_receiver(gpio, raw, packet_log, storage);
 
     storage_close(storage);
-    if (packet_log && fclose(packet_log) == EOF) { perror("close packet log"); result = -1; }
+    if (packet_log && fclose(packet_log) == EOF) {
+        perror("close packet log");
+        result = -1;
+    }
     close(gpio);
     close(radio);
     return result < 0 ? 1 : 0;
