@@ -46,9 +46,9 @@ GPIO events have kernel monotonic timestamps, so userspace scheduling delay does
 
 ## Manual backend upload
 
-Copy `.env.example` to `.env` in `data-collection/` and set `BACKEND_URL` to the reachable backend address (`http://computer-ip:8000`, **no trailing slash**), `COLLECTOR_TOKEN` to the same long random secret configured in the backend process, and `DATABASE_PATH` to the **absolute path of the existing receiver SQLite file**. `.env` is ignored by git. The uploader accepts only plain `KEY=value` lines (no quotes, shell expansion, or inline comments). Keep this file readable only by the service account (`chmod 600 .env`).
+Copy `.env.example` to `.env` in `data-collection/` and set `BACKEND_URL` to the reachable backend address (`http://computer-ip:8000`, **no trailing slash**), `COLLECTOR_TOKEN` to the same long random secret configured in the backend `.env` (or process environment), and `DATABASE_PATH` to the **absolute path of the existing receiver SQLite file**. `.env` is ignored by git. The uploader accepts only plain `KEY=value` lines (no quotes, shell expansion, or inline comments). Keep this file readable only by the service account (`chmod 600 .env`).
 
-Start the backend bound to a LAN-accessible interface rather than localhost (for example `uv run fastapi run --host 0.0.0.0` in `backend/`), configure `COLLECTOR_TOKEN` in its process environment, and allow the Pi to reach that port through your firewall. From `data-collection/`, run:
+Start the backend bound to a LAN-accessible interface rather than localhost (for example `uv run fastapi run --host 0.0.0.0` in `backend/`), configure `COLLECTOR_TOKEN` in `backend/.env` (or its process environment), and allow the Pi to reach that port through your firewall. From `data-collection/`, run:
 
 ```sh
 ./build/uploader .env

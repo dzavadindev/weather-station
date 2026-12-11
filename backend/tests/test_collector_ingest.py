@@ -23,7 +23,10 @@ class CollectorIngestTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        env_file = Path(directory.name) / ".env"
+        env_file.touch()
         database_env = patch.dict(os.environ, {
+            "BACKEND_ENV_FILE": str(env_file),
             "DATABASE_PATH": str(Path(directory.name) / "sensor.sqlite3"),
             "COLLECTOR_TOKEN": TOKEN,
         })
