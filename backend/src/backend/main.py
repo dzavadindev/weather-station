@@ -1,14 +1,60 @@
+import json
+import os
 import sqlite3
+from hmac import compare_digest
 from time import time_ns
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.database import connect
 
 app = FastAPI()
+
+
+def require_collector_token(authorization: Annotated[str | None, Header()] = None):
+    token = os.environ.get("COLLECTOR_TOKEN")
+    if not token:
+        raise HTTPException(status_code=503, detail="Collector authentication is not configured.")
+    if not authorization or not authorization.startswith("Bearer ") or not compare_digest(
+        authorization[7:], token
+    ):
+        raise HTTPException(
+            status_code=401, detail="Invalid collector credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+class CollectorDevice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    collector_id: UUID
+    uuid: UUID
+    channel_code: int = Field(strict=True, ge=0, le=15)
+    rolling_id: int = Field(strict=True, ge=0, le=255)
+    label: str | None = Field(default=None, strict=True)
+
+
+class CollectorReading(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int = Field(strict=True, gt=0, le=2**63 - 1)
+    device_uuid: UUID
+    timestamp_ms: int = Field(strict=True, ge=0, le=2**63 - 1)
+    temperature_tenths: int = Field(strict=True, ge=-500, le=700)
+    humidity_percent: int = Field(strict=True, ge=0, le=100)
+    lowbattery: bool = Field(strict=True)
+    raw_flags: int = Field(strict=True, ge=0, le=15)
+    payload_hex: str = Field(strict=True, pattern=r"^[0-9A-F]{17}$")
+
+
+class CollectorBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    collector_id: UUID
+    readings: list[CollectorReading] = Field(min_length=1, max_length=100)
 
 
 class SensorRegistration(BaseModel):
@@ -42,7 +88,7 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/api/sensor/register", status_code=201, response_model=Sensor)
+@app.post("/api/sensor/register", status_code=201, response_model=Sensor, dependencies=[Depends(require_collector_token)])
 def register_sensor(sensor: SensorRegistration):
     with connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -66,7 +112,7 @@ def list_sensors():
     return [dict(row) for row in rows]
 
 
-@app.post("/api/sensor/data", status_code=201)
+@app.post("/api/sensor/data", status_code=201, dependencies=[Depends(require_collector_token)])
 def create_sensor_data(records: list[SensorData]):
     with connect() as connection:
         uuids = {str(record.uuid) for record in records}
@@ -89,6 +135,70 @@ def create_sensor_data(records: list[SensorData]):
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=400, detail="All sensor UUIDs must be registered.") from exc
     return {"inserted": len(records)}
+
+
+@app.post("/api/collector/devices", dependencies=[Depends(require_collector_token)])
+def register_collector_device(device: CollectorDevice):
+    collector_id, uuid = str(device.collector_id), str(device.uuid)
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        existing = connection.execute(
+            "SELECT collector_id, channel_code, rolling_id, label FROM collector_devices WHERE uuid = ?",
+            (uuid,),
+        ).fetchone()
+        if existing:
+            if (existing["collector_id"], existing["channel_code"], existing["rolling_id"]) != (
+                collector_id, device.channel_code, device.rolling_id
+            ):
+                raise HTTPException(status_code=409, detail="Device registration conflicts with existing identity.")
+        else:
+            try:
+                connection.execute(
+                    "INSERT INTO collector_devices (uuid, collector_id, channel_code, rolling_id, label) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (uuid, collector_id, device.channel_code, device.rolling_id, device.label),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise HTTPException(status_code=409, detail="Device identity is already registered.") from exc
+    return {"uuid": uuid}
+
+
+@app.post("/api/collector/readings", dependencies=[Depends(require_collector_token)])
+def ingest_collector_readings(batch: CollectorBatch):
+    collector_id = str(batch.collector_id)
+    inserted_payloads = []
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for reading in batch.readings:
+            values = (
+                str(reading.device_uuid), reading.timestamp_ms, reading.temperature_tenths,
+                reading.humidity_percent, int(reading.lowbattery), reading.raw_flags, reading.payload_hex,
+            )
+            existing = connection.execute(
+                "SELECT device_uuid, timestamp_ms, temperature_tenths, humidity_percent, "
+                "lowbattery, raw_flags, payload_hex FROM collector_readings "
+                "WHERE collector_id = ? AND id = ?",
+                (collector_id, reading.id),
+            ).fetchone()
+            if existing:
+                if tuple(existing) != values:
+                    raise HTTPException(status_code=409, detail="Reading ID conflicts with existing content.")
+                continue
+            if not connection.execute(
+                "SELECT 1 FROM collector_devices WHERE collector_id = ? AND uuid = ?",
+                (collector_id, str(reading.device_uuid)),
+            ).fetchone():
+                raise HTTPException(status_code=400, detail="Device is not registered to this collector.")
+            connection.execute(
+                "INSERT INTO collector_readings (collector_id, id, device_uuid, timestamp_ms, "
+                "temperature_tenths, humidity_percent, lowbattery, raw_flags, payload_hex) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (collector_id, reading.id, *values),
+            )
+            inserted_payloads.append(reading.payload_hex)
+    for payload in inserted_payloads:
+        print(json.dumps({"payload_hex": payload}), flush=True)
+    return {"accepted": len(batch.readings), "inserted": len(inserted_payloads)}
 
 
 @app.get("/api/sensor/data/today", response_model=list[SensorDaySummary])
