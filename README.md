@@ -45,12 +45,12 @@ yarn build
 
 These are planned or under development, **not shipped yet**:
 
-- Raspberry Pi data collection to intercept and collect sensor signals
+
 - A CI pipeline
 - GCP cloud deployment and continuous delivery (CD)
 - AI integration for personalized plant-care advice based on historical data
 
-See the [backend README](backend/README.md) and [frontend README](frontend/README.md) for more detail.
+See the [Pi data-collection README](data-collection/README.md) for receiver and manual uploader setup, and the [backend README](backend/README.md) and [frontend README](frontend/README.md) for their respective services.
 
 ## Notes to self
 

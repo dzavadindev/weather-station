@@ -12,6 +12,12 @@ uv run fastapi dev
 
 By default, data is stored in `backend/data/sensor_data.sqlite3`. Set `DATABASE_PATH` to use another SQLite file; the database and tables are created on first use. Schema migrations are not supported during development: delete the old SQLite file (including any `-wal` and `-shm` files) while the backend is stopped before starting with a changed schema.
 
+## Pi collector intake
+
+Set `COLLECTOR_TOKEN` in the backend process environment to the same long random secret as the Pi's `data-collection/.env`; without it, data-provision POSTs fail closed with HTTP 503. All four POST routes require `Authorization: Bearer <token>`; missing or invalid credentials get HTTP 401. Bind to a LAN-accessible host if the Pi is on another machine (for example `uv run fastapi run --host 0.0.0.0`); restrict the port with your firewall. Plain HTTP reveals the token to observers: use HTTPS or a VPN outside a trusted private network.
+
+The Pi registers devices with `POST /api/collector/devices` (`collector_id`, `uuid`, `channel_code`, `rolling_id`, optional `label`), then sends batches of up to 100 to `POST /api/collector/readings` (`collector_id`, `readings`). Each reading contains its local integer `id`, `device_uuid`, Unix UTC `timestamp_ms`, integer `temperature_tenths`, integer `humidity_percent`, boolean `lowbattery`, integer `raw_flags`, and uppercase 17-digit `payload_hex`. Exact registration/readings retries succeed; conflicting identities or reused reading IDs with changed content return 409. A successful response reports `accepted` and `inserted` after commit; the backend prints newly inserted payloads. These normalized collector tables are separate from the legacy `sensor_data` GET API and are not yet visible to the frontend. The Pi does not delete local records after upload.
+
 ## API
 
 - `POST /api/sensor/register` accepts `{ "uuid": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "description": "Outside" }`. `description` is optional; when omitted, it becomes `Sensor N`, where N is the current number of registered sensors plus one. Returns HTTP 201 with `{ "uuid", "description" }`; duplicate UUIDs return HTTP 409.
