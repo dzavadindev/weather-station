@@ -1,5 +1,5 @@
 import json
-import os
+
 import sqlite3
 from hmac import compare_digest
 from time import time_ns
@@ -9,13 +9,17 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.config import ConfigError, load_settings
 from backend.database import connect
 
 app = FastAPI()
 
 
 def require_collector_token(authorization: Annotated[str | None, Header()] = None):
-    token = os.environ.get("COLLECTOR_TOKEN")
+    try:
+        token = load_settings().get("COLLECTOR_TOKEN")
+    except ConfigError as exc:
+        raise HTTPException(status_code=503, detail="Collector configuration is invalid.") from exc
     if not token:
         raise HTTPException(status_code=503, detail="Collector authentication is not configured.")
     if not authorization or not authorization.startswith("Bearer ") or not compare_digest(

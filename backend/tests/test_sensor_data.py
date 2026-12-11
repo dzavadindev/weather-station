@@ -18,7 +18,13 @@ class SensorDataTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.database_path = Path(self.directory.name) / "sensor.sqlite3"
-        database_env = patch.dict(os.environ, {"DATABASE_PATH": str(self.database_path), "COLLECTOR_TOKEN": "test-secret"})
+        env_file = Path(self.directory.name) / ".env"
+        env_file.touch()
+        database_env = patch.dict(os.environ, {
+            "BACKEND_ENV_FILE": str(env_file),
+            "DATABASE_PATH": str(self.database_path),
+            "COLLECTOR_TOKEN": "test-secret",
+        })
         database_env.start()
         self.addCleanup(database_env.stop)
         self.client = TestClient(app)
