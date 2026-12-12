@@ -10,19 +10,19 @@ const sensors = [
 ]
 const readings = sensors.map((sensor, index) => ({
   uuid: sensor.uuid, temperature: 24 - index * 16, humidity: 0.48 - index * 0.1,
-  battery: 0.9, timestamp: Date.now() - 60_000,
+  lowbattery: index === 1, timestamp: Date.now() - 60_000,
 }))
 const summaries = sensors.map((sensor, index) => ({
   uuid: sensor.uuid, average_temperature: 23.5 - index * 16,
-  average_humidity: 0.46 - index * 0.1, battery: 0.82 - index * 0.08,
+  average_humidity: 0.46 - index * 0.1, lowbattery: index === 1,
   latest_timestamp: readings[index].timestamp,
 }))
 
 function mockApi(availableSensors = sensors, availableReadings = readings, availableSummaries = summaries) {
   vi.stubGlobal('fetch', vi.fn((url: string) => {
-    const data = url === '/api/sensor/' ? availableSensors
-      : url === '/api/sensor/data/today' ? availableSummaries
-      : url === '/api/sensor/data?period=day' ? availableReadings : null
+    const data = url === '/api/collector/devices' ? availableSensors
+      : url === '/api/collector/readings/today' ? availableSummaries
+      : url === '/api/collector/readings?period=day' ? availableReadings : null
     if (data === null) throw new Error(`Unexpected request: ${url}`)
     return Promise.resolve({ ok: true, json: async () => data })
   }))
@@ -63,7 +63,7 @@ test('Overview defaults to Bathroom and switches its cards to Balcony without ch
   expect(screen.getByRole('radio', { name: 'Bathroom' })).toBeChecked()
   expect(within(overview).getByText('23.5°C')).toBeInTheDocument()
   expect(within(overview).getByText('46.0%')).toBeInTheDocument()
-  expect(within(overview).getByText('82.0%')).toBeInTheDocument()
+  expect(within(overview).getByText('OK')).toBeInTheDocument()
   expect(within(overview).getAllByText('Average over the last 24 hours')).toHaveLength(2)
   expect(within(overview).getByText(/Last recorded/)).toBeInTheDocument()
 
@@ -72,7 +72,7 @@ test('Overview defaults to Bathroom and switches its cards to Balcony without ch
   expect(screen.getByRole('radio', { name: 'Bathroom' })).not.toBeChecked()
   expect(within(overview).getByText('7.5°C')).toBeInTheDocument()
   expect(within(overview).getByText('36.0%')).toBeInTheDocument()
-  expect(within(overview).getByText('74.0%')).toBeInTheDocument()
+  expect(within(overview).getByText('Low')).toBeInTheDocument()
   expect(within(overview).queryByText('23.5°C')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Bathroom, selected' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Balcony, selected' })).toBeInTheDocument()
@@ -81,6 +81,49 @@ test('Overview defaults to Bathroom and switches its cards to Balcony without ch
   await user.keyboard('{ArrowLeft}')
   expect(screen.getByRole('radio', { name: 'Bathroom' })).toBeChecked()
   expect(within(overview).getByText('23.5°C')).toBeInTheDocument()
+})
+
+test('renaming a collector device updates its name throughout the dashboard', async () => {
+  const get = fetch
+  const requests = vi.fn((url: string, options?: RequestInit) => {
+    if (options?.method === 'PATCH') {
+      expect(url).toBe(`/api/collector/devices/${sensors[0].uuid}`)
+      expect(options.headers).toEqual({ 'Content-Type': 'application/json' })
+      expect(JSON.parse(options.body as string)).toEqual({ description: 'Kitchen' })
+      return Promise.resolve({ ok: true, json: async () => ({ ...sensors[0], description: 'Kitchen' }) })
+    }
+    return get(url)
+  })
+  vi.stubGlobal('fetch', requests)
+  const user = await loadDashboard()
+  await user.click(screen.getByRole('button', { name: 'Rename sensor' }))
+  expect(screen.getByLabelText(`Name for sensor ${sensors[0].uuid}`)).toHaveValue('Bathroom')
+  await user.clear(screen.getByLabelText(`Name for sensor ${sensors[0].uuid}`))
+  await user.type(screen.getByLabelText(`Name for sensor ${sensors[0].uuid}`), ' Kitchen ')
+  await user.click(screen.getByRole('button', { name: 'Save name' }))
+  expect(await screen.findByRole('radio', { name: 'Kitchen' })).toBeChecked()
+  expect(screen.getByRole('button', { name: 'Kitchen, selected' })).toBeInTheDocument()
+  await pickReading(user)
+  expect(selectedReadings()[0]).toHaveTextContent('Kitchen')
+  expect(requests).toHaveBeenCalledWith(`/api/collector/devices/${sensors[0].uuid}`, expect.objectContaining({ method: 'PATCH' }))
+})
+
+test('failed rename keeps the old name and shows an error', async () => {
+  const get = fetch
+  vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) =>
+    options?.method === 'PATCH' ? Promise.resolve({ ok: false, status: 500 }) : get(url),
+  ))
+  const user = await loadDashboard()
+  await user.click(screen.getByRole('button', { name: 'Rename sensor' }))
+  await user.click(screen.getByRole('button', { name: 'Save name' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not rename sensor (500)')
+  expect(screen.getByRole('radio', { name: 'Bathroom' })).toBeChecked()
+})
+
+test('newly registered collector devices appear under their default name without readings', async () => {
+  mockApi([{ uuid: sensors[0].uuid, description: 'sensor 1' }], [], [])
+  render(<App />)
+  expect(await screen.findByRole('radio', { name: 'sensor 1' })).toBeChecked()
 })
 
 test('Overview shows an empty state when the chosen sensor has no recent readings', async () => {
@@ -110,6 +153,9 @@ test('both sensors are selected by default and both readings appear when a time 
   expect(selectedReadings()).toHaveLength(2)
   expect(selectedReadings()[0]).toHaveTextContent('Bathroom')
   expect(selectedReadings()[1]).toHaveTextContent('Balcony')
+  expect(selectedReadings()[0]).toHaveTextContent('OK')
+  expect(selectedReadings()[1]).toHaveTextContent('Low')
+  expect(screen.queryByRole('button', { name: 'Battery' })).not.toBeInTheDocument()
 })
 
 test.each([

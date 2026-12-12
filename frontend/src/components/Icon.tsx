@@ -1,6 +1,6 @@
 import type { Metric } from '../consts'
 
-type IconName = Metric | 'activity' | 'clock' | 'calendar' | 'arrow'
+type IconName = Metric | 'battery' | 'activity' | 'clock' | 'calendar' | 'arrow'
 
 export function Icon({ name, size = 24 }: { name: IconName; size?: number }) {
   const common = {

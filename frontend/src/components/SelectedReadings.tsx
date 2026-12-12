@@ -32,6 +32,11 @@ export function SelectedReadings({ selectedTime, sources, selectedIds }: {
                   <span>{item.label}</span>
                 </div>
               ))}
+              <div className="reading-bubble bubble-battery">
+                <Icon name="battery" size={18} />
+                <strong>{reading.lowbattery ? 'Low' : 'OK'}</strong>
+                <span>Battery</span>
+              </div>
             </div>
           </div>
         )

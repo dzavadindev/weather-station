@@ -1,11 +1,11 @@
-export type Metric = 'temperature' | 'humidity' | 'battery'
+export type Metric = 'temperature' | 'humidity'
 export type Period = 'day' | 'week' | 'month' | 'all'
 
 export type Reading = {
   uuid: string
   temperature: number
   humidity: number
-  battery: number
+  lowbattery: boolean
   timestamp: number
 }
 
@@ -13,7 +13,7 @@ export type DaySummary = {
   uuid: string
   average_temperature: number
   average_humidity: number
-  battery: number
+  lowbattery: boolean
   latest_timestamp: number
 }
 
@@ -24,7 +24,6 @@ export type Source = { id: string; name: string; color: string; readings: Readin
 export const metrics: { id: Metric; label: string; unit: string }[] = [
   { id: 'temperature', label: 'Temperature', unit: '°C' },
   { id: 'humidity', label: 'Humidity', unit: '%' },
-  { id: 'battery', label: 'Battery', unit: '%' },
 ]
 
 export const periods: { id: Period; label: string; duration: number }[] = [

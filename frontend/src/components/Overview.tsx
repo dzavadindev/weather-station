@@ -5,20 +5,39 @@ import type { DaySummary, Sensor } from '../consts'
 import { formatDate, formattedValue } from '../readings'
 import { Icon } from './Icon'
 
-export function Overview({ sensors, summaries, loading, error }: {
+export function Overview({ sensors, summaries, loading, error, onRename }: {
   sensors: Sensor[]
   summaries: DaySummary[]
   loading: boolean
   error: string | null
+  onRename: (uuid: string, description: string) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [renameError, setRenameError] = useState<string | null>(null)
   const selected = sensors.find((sensor) => sensor.uuid === selectedId) ?? sensors[0]
   const selectedIndex = sensors.findIndex((sensor) => sensor.uuid === selected?.uuid)
   const summary = summaries.find((item) => item.uuid === selected?.uuid)
   const values = summary && {
     temperature: summary.average_temperature,
     humidity: summary.average_humidity,
-    battery: summary.battery,
+  }
+
+  async function saveName(event: React.SubmitEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selected || !draft.trim() || saving) return
+    setSaving(true)
+    setRenameError(null)
+    try {
+      await onRename(selected.uuid, draft.trim())
+      setEditing(false)
+    } catch (reason) {
+      setRenameError(reason instanceof Error ? reason.message : 'Could not rename sensor')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -44,7 +63,7 @@ export function Overview({ sensors, summaries, loading, error }: {
                 {sensors.map((sensor) => (
                   <label className="overview-segment" key={sensor.uuid}>
                     <input type="radio" name="overview-sensor" value={sensor.uuid}
-                      checked={selected?.uuid === sensor.uuid} onChange={() => setSelectedId(sensor.uuid)} />
+                      checked={selected?.uuid === sensor.uuid} onChange={() => { setSelectedId(sensor.uuid); setEditing(false); setRenameError(null) }} />
                     <span title={sensor.description}>{sensor.description}</span>
                   </label>
                 ))}
@@ -52,6 +71,16 @@ export function Overview({ sensors, summaries, loading, error }: {
             </div>
           ) : <p className="overview-picker-empty">{error ? 'Could not load sensors' : loading ? 'Loading sensors…' : 'No sensors registered'}</p>}
         </fieldset>
+        {selected && <div className="sensor-name-editor">
+          {editing ? <form onSubmit={saveName}>
+            <label htmlFor="sensor-name">Name for sensor {selected.uuid}</label>
+            <input id="sensor-name" value={draft} maxLength={100} required
+              onChange={(event) => setDraft(event.target.value)} disabled={saving} />
+            <button type="submit" disabled={saving || !draft.trim()}>{saving ? 'Saving…' : 'Save name'}</button>
+            <button type="button" disabled={saving} onClick={() => { setEditing(false); setRenameError(null) }}>Cancel</button>
+            {renameError && <p role="alert">{renameError}</p>}
+          </form> : <button type="button" onClick={() => { setDraft(selected.description); setEditing(true); setRenameError(null) }}>Rename sensor</button>}
+        </div>}
         <div className="overview-cards">
           {metrics.map((item) => (
             <article className={`stat-card stat-${item.id}`} key={item.id}>
@@ -62,10 +91,18 @@ export function Overview({ sensors, summaries, loading, error }: {
               <div>
                 <p className="stat-label">{item.label}</p>
                 <div className="stat-value">{formattedValue(values, item.id)}</div>
-                <p className="stat-caption">{error ? 'Could not load summary' : loading ? 'Loading summary…' : !selected ? 'No sensors registered' : summary ? item.id === 'battery' ? `Last recorded ${formatDate(summary.latest_timestamp, { hour: 'numeric', minute: '2-digit' })}` : 'Average over the last 24 hours' : 'No readings in the last 24 hours'}</p>
+                <p className="stat-caption">{error ? 'Could not load summary' : loading ? 'Loading summary…' : !selected ? 'No sensors registered' : summary ? 'Average over the last 24 hours' : 'No readings in the last 24 hours'}</p>
               </div>
             </article>
           ))}
+          <article className="stat-card stat-battery">
+            <div className="stat-top"><span className="stat-icon"><Icon name="battery" /></span><Icon name="arrow" size={18} /></div>
+            <div>
+              <p className="stat-label">Battery</p>
+              <div className="stat-value">{summary ? summary.lowbattery ? 'Low' : 'OK' : '—'}</div>
+              <p className="stat-caption">{error ? 'Could not load summary' : loading ? 'Loading summary…' : !selected ? 'No sensors registered' : summary ? `Last recorded ${formatDate(summary.latest_timestamp, { hour: 'numeric', minute: '2-digit' })}` : 'No readings in the last 24 hours'}</p>
+            </div>
+          </article>
         </div>
       </section>
     </>

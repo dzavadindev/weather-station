@@ -5,7 +5,7 @@ import type { Metric, Period, Reading, Source } from '../consts'
 import { formatDate, nearestReading, valueOf } from '../readings'
 
 type Props = {
-  /** Field to plot; humidity and battery are converted from fractions to percentages. */
+  /** Field to plot; humidity is converted from a fraction to a percentage. */
   metric: Metric
   /** Controls whether X-axis labels show hours (day) or calendar dates. */
   period: Period
@@ -38,8 +38,8 @@ export function ChartPlot({ metric, period, sources, readings, selectedIds, sele
   // interval (e.g. a single "all time" reading) before dividing by it.
   const span = Math.max(end - start, 1)
 
-  // Only the active metric affects the Y axis. valueOf converts humidity and
-  // battery from the API's 0–1 fractions into the 0–100 percentages shown here.
+  // Only the active metric affects the Y axis. valueOf converts humidity
+  // from the API's 0–1 fraction into the 0–100 percentage shown here.
   const values = readings.map((reading) => valueOf(reading, metric))
   const low = values.reduce((min, value) => Math.min(min, value), Infinity)
   const high = values.reduce((max, value) => Math.max(max, value), -Infinity)
