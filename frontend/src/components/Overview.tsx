@@ -71,15 +71,30 @@ export function Overview({ sensors, summaries, loading, error, onRename }: {
             </div>
           ) : <p className="overview-picker-empty">{error ? 'Could not load sensors' : loading ? 'Loading sensors…' : 'No sensors registered'}</p>}
         </fieldset>
-        {selected && <div className="sensor-name-editor">
-          {editing ? <form onSubmit={saveName}>
-            <label htmlFor="sensor-name">Name for sensor {selected.uuid}</label>
-            <input id="sensor-name" value={draft} maxLength={100} required
-              onChange={(event) => setDraft(event.target.value)} disabled={saving} />
-            <button type="submit" disabled={saving || !draft.trim()}>{saving ? 'Saving…' : 'Save name'}</button>
-            <button type="button" disabled={saving} onClick={() => { setEditing(false); setRenameError(null) }}>Cancel</button>
-            {renameError && <p role="alert">{renameError}</p>}
-          </form> : <button type="button" onClick={() => { setDraft(selected.description); setEditing(true); setRenameError(null) }}>Rename sensor</button>}
+        {selected && <div className={`sensor-name-editor ${editing ? 'open' : ''}`}>
+          <div className="rename-panel" id="rename-panel" aria-hidden={!editing}>
+            <div className="rename-panel-inner">
+              <form className="rename-form" onSubmit={saveName}>
+                <p className="rename-heading">Rename <strong>{selected.description}</strong> to</p>
+                <span className="rename-uuid">{selected.uuid}</span>
+                <div className="rename-field">
+                  <label htmlFor="sensor-name">New sensor name</label>
+                  <input id="sensor-name" value={draft} maxLength={100} required
+                    placeholder="Enter a new name" onChange={(event) => setDraft(event.target.value)} disabled={!editing || saving} />
+                </div>
+                {renameError && <p className="rename-error" role="alert">{renameError}</p>}
+                <button className="rename-save" type="submit" disabled={!editing || saving || !draft.trim()}>{saving ? 'Saving…' : 'Save'}</button>
+              </form>
+            </div>
+          </div>
+          <button className="rename-handle" type="button" aria-expanded={editing} aria-controls="rename-panel"
+            disabled={saving} onClick={() => {
+              if (!editing) setDraft(selected.description)
+              setEditing(!editing)
+              setRenameError(null)
+            }}>
+            Rename <span className="rename-chevron" aria-hidden="true" />
+          </button>
         </div>}
         <div className="overview-cards">
           {metrics.map((item) => (
