@@ -116,7 +116,7 @@ class CollectorIngestTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertEqual(self.post("/api/collector/devices", self.device(**change)).status_code, 422)
         self.assertEqual(self.post("/api/collector/devices", self.device(label=None)).status_code, 200)
-        self.assertEqual(self.rows("collector_devices")[0]["label"], None)
+        self.assertEqual(self.rows("collector_devices")[0]["label"], "sensor 1")
 
     def test_reading_validation_and_batch_limits(self):
         self.post("/api/collector/devices", self.device())
@@ -198,6 +198,129 @@ class CollectorIngestTests(unittest.TestCase):
         self.assertEqual(self.post("/api/collector/readings", self.batch(
             self.reading(device_uuid=OTHER_DEVICE), collector_id=OTHER_COLLECTOR,
         )).json(), {"accepted": 1, "inserted": 1})
+
+    def test_collector_device_listing_defaults_and_rename(self):
+        self.assertEqual(self.client.get("/api/collector/devices").json(), [])
+        first = self.device(label=None)
+        second = self.device(collector_id=OTHER_COLLECTOR, uuid=OTHER_DEVICE,
+                             channel_code=1)
+        del second["label"]
+        self.assertEqual(self.post("/api/collector/devices", first).status_code, 200)
+        self.assertEqual(self.post("/api/collector/devices", first).status_code, 200)
+        self.assertEqual(self.post("/api/collector/devices", second).status_code, 200)
+        self.assertEqual(self.client.get("/api/collector/devices").json(), [
+            {"uuid": DEVICE, "description": "sensor 1"},
+            {"uuid": OTHER_DEVICE, "description": "sensor 2"},
+        ])
+        response = self.client.patch(f"/api/collector/devices/{DEVICE}",
+                                     json={"description": "  Living room  "})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"uuid": DEVICE, "description": "Living room"})
+        self.assertEqual(self.post("/api/collector/devices", first).status_code, 200)
+        self.assertEqual(self.post("/api/collector/devices", self.device(label="Reset")).status_code, 200)
+        self.assertEqual(self.client.get("/api/collector/devices").json(), [
+            {"uuid": DEVICE, "description": "Living room"},
+            {"uuid": OTHER_DEVICE, "description": "sensor 2"},
+        ])
+        self.assertEqual(self.rows("collector_devices")[0]["label"], "Living room")
+        self.assertEqual(self.client.get("/api/collector/readings").json(), [])
+        self.assertEqual(self.client.get("/api/collector/readings/today").json(), [])
+
+    def test_existing_unlabeled_device_can_be_listed_and_renamed(self):
+        self.post("/api/collector/devices", self.device())
+        with connect() as connection:
+            connection.execute("UPDATE collector_devices SET label = NULL WHERE uuid = ?", (DEVICE,))
+        self.assertEqual(self.client.get("/api/collector/devices").json(), [
+            {"uuid": DEVICE, "description": "sensor 1"},
+        ])
+        self.assertEqual(self.client.patch(f"/api/collector/devices/{DEVICE}",
+                                           json={"description": "Patio"}).json(),
+                         {"uuid": DEVICE, "description": "Patio"})
+        self.assertEqual(self.rows("collector_devices")[0]["label"], "Patio")
+
+    def test_collector_rename_validation_and_missing_device(self):
+        self.post("/api/collector/devices", self.device())
+        for body in ({}, {"description": None}, {"description": 42},
+                     {"description": "  "}, {"description": "x" * 101},
+                     {"description": "valid", "extra": True}):
+            with self.subTest(body=body):
+                self.assertEqual(self.client.patch(f"/api/collector/devices/{DEVICE}",
+                                                   json=body).status_code, 422)
+        self.assertEqual(self.client.patch("/api/collector/devices/not-a-uuid",
+                                           json={"description": "Name"}).status_code, 422)
+        self.assertEqual(self.client.patch(f"/api/collector/devices/{OTHER_DEVICE}",
+                                           json={"description": "Name"}).status_code, 404)
+        self.assertEqual(self.rows("collector_devices")[0]["label"], "Outdoor")
+        self.assertEqual(self.client.patch(f"/api/collector/devices/{DEVICE}",
+                                           json={"description": "  " + "x" * 100 + "  "}).status_code, 200)
+
+    def test_collector_readings_periods_and_today_summary(self):
+        now = 1_800_000_000_000
+        day = 86_400_000
+        self.post("/api/collector/devices", self.device())
+        self.post("/api/collector/devices", self.device(
+            collector_id=OTHER_COLLECTOR, uuid=OTHER_DEVICE, channel_code=1,
+        ))
+        def upload(id, timestamp, temperature, humidity, lowbattery=False,
+                   device_uuid=DEVICE, collector_id=COLLECTOR):
+            response = self.post("/api/collector/readings", self.batch(self.reading(
+                id=id, timestamp_ms=timestamp, temperature_tenths=temperature,
+                humidity_percent=humidity, lowbattery=lowbattery,
+                device_uuid=device_uuid,
+            ), collector_id=collector_id))
+            self.assertEqual(response.status_code, 200)
+
+        with patch("backend.main.time_ns", return_value=now * 1_000_000):
+            upload(1, now - 31 * day, -100, 25)
+            upload(2, now - 30 * day, 100, 50)
+            upload(3, now - 7 * day, 150, 60)
+            upload(4, now - day, 200, 80, True)
+            upload(5, now, 300, 40, False)
+            upload(6, now, 400, 20, True)
+            upload(7, now + 1, 700, 100, True)
+            upload(1, now - day, -50, 20, True, OTHER_DEVICE, OTHER_COLLECTOR)
+            all_readings = self.client.get("/api/collector/readings?period=all")
+            self.assertEqual(all_readings.status_code, 200)
+            self.assertEqual(all_readings.json(), [
+                {"uuid": DEVICE, "temperature": -10.0, "humidity": 0.25,
+                 "lowbattery": False, "timestamp": now - 31 * day},
+                {"uuid": DEVICE, "temperature": 10.0, "humidity": 0.5,
+                 "lowbattery": False, "timestamp": now - 30 * day},
+                {"uuid": DEVICE, "temperature": 15.0, "humidity": 0.6,
+                 "lowbattery": False, "timestamp": now - 7 * day},
+                {"uuid": OTHER_DEVICE, "temperature": -5.0, "humidity": 0.2,
+                 "lowbattery": True, "timestamp": now - day},
+                {"uuid": DEVICE, "temperature": 20.0, "humidity": 0.8,
+                 "lowbattery": True, "timestamp": now - day},
+                {"uuid": DEVICE, "temperature": 30.0, "humidity": 0.4,
+                 "lowbattery": False, "timestamp": now},
+                {"uuid": DEVICE, "temperature": 40.0, "humidity": 0.2,
+                 "lowbattery": True, "timestamp": now},
+                {"uuid": DEVICE, "temperature": 70.0, "humidity": 1.0,
+                 "lowbattery": True, "timestamp": now + 1},
+            ])
+            self.assertEqual(self.client.get("/api/collector/readings").json(), all_readings.json())
+            for period, expected in (("month", all_readings.json()[1:7]),
+                                     ("week", all_readings.json()[2:7]),
+                                     ("day", all_readings.json()[3:7])):
+                with self.subTest(period=period):
+                    self.assertEqual(self.client.get(
+                        "/api/collector/readings", params={"period": period}
+                    ).json(), expected)
+            self.assertEqual(self.client.get("/api/collector/readings?period=year").status_code, 422)
+            today = self.client.get("/api/collector/readings/today")
+            self.assertEqual(today.status_code, 200)
+            self.assertEqual(today.json(), [
+                {"uuid": DEVICE, "average_temperature": 30.0,
+                 "average_humidity": (80 + 40 + 20) / 3 / 100,
+                 "lowbattery": True, "latest_timestamp": now},
+                {"uuid": OTHER_DEVICE, "average_temperature": -5.0,
+                 "average_humidity": 0.2, "lowbattery": True,
+                 "latest_timestamp": now - day},
+            ])
+            self.assertEqual(self.client.get("/api/sensor/").json(), [])
+            self.assertEqual(self.client.get("/api/sensor/data").json(), [])
+            self.assertEqual(self.client.get("/api/sensor/data/today").json(), [])
 
 
 if __name__ == "__main__":

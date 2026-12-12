@@ -2,12 +2,12 @@ import { sensorColors } from './consts'
 import type { Metric, Reading, Sensor, Source } from './consts'
 
 export function valueOf(reading: Pick<Reading, Metric>, metric: Metric) {
-  return metric === 'temperature' ? reading.temperature : reading[metric] * 100
+  return metric === 'temperature' ? reading.temperature : reading.humidity * 100
 }
 
 export function formattedValue(reading: Pick<Reading, Metric> | undefined, metric: Metric) {
   if (!reading) return '—'
-  return `${valueOf(reading, metric).toFixed(1)}${metric === 'temperature' ? '°' : '%'}${metric === 'temperature' ? 'C' : ''}`
+  return `${valueOf(reading, metric).toFixed(1)}${metric === 'temperature' ? '°C' : '%'}`
 }
 
 export function formatDate(timestamp: number, options: Intl.DateTimeFormatOptions) {

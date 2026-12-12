@@ -1,5 +1,4 @@
 import json
-
 import sqlite3
 from hmac import compare_digest
 from time import time_ns
@@ -7,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.config import ConfigError, load_settings
 from backend.database import connect
@@ -39,6 +38,38 @@ class CollectorDevice(BaseModel):
     channel_code: int = Field(strict=True, ge=0, le=15)
     rolling_id: int = Field(strict=True, ge=0, le=255)
     label: str | None = Field(default=None, strict=True)
+
+
+class CollectorDeviceDescription(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(strict=True, min_length=1, max_length=100)
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def trim_description(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class CollectorDeviceView(BaseModel):
+    uuid: UUID
+    description: str
+
+
+class CollectorReadingView(BaseModel):
+    uuid: UUID
+    temperature: float
+    humidity: float
+    lowbattery: bool
+    timestamp: int
+
+
+class CollectorDaySummary(BaseModel):
+    uuid: UUID
+    average_temperature: float
+    average_humidity: float
+    lowbattery: bool
+    latest_timestamp: int
 
 
 class CollectorReading(BaseModel):
@@ -156,15 +187,41 @@ def register_collector_device(device: CollectorDevice):
             ):
                 raise HTTPException(status_code=409, detail="Device registration conflicts with existing identity.")
         else:
+            label = device.label
+            if label is None:
+                count = connection.execute("SELECT COUNT(*) FROM collector_devices").fetchone()[0]
+                label = f"sensor {count + 1}"
             try:
                 connection.execute(
                     "INSERT INTO collector_devices (uuid, collector_id, channel_code, rolling_id, label) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (uuid, collector_id, device.channel_code, device.rolling_id, device.label),
+                    (uuid, collector_id, device.channel_code, device.rolling_id, label),
                 )
             except sqlite3.IntegrityError as exc:
                 raise HTTPException(status_code=409, detail="Device identity is already registered.") from exc
     return {"uuid": uuid}
+
+
+@app.get("/api/collector/devices", response_model=list[CollectorDeviceView])
+def list_collector_devices():
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT uuid, COALESCE(label, 'sensor ' || rowid) AS description "
+                        "FROM collector_devices ORDER BY rowid"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.patch("/api/collector/devices/{uuid}", response_model=CollectorDeviceView)
+def rename_collector_device(uuid: UUID, update: CollectorDeviceDescription):
+    with connect() as connection:
+        cursor = connection.execute(
+            "UPDATE collector_devices SET label = ? WHERE uuid = ?",
+            (update.description, str(uuid)),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Collector device not found.")
+    return {"uuid": uuid, "description": update.description}
 
 
 @app.post("/api/collector/readings", dependencies=[Depends(require_collector_token)])
@@ -203,6 +260,50 @@ def ingest_collector_readings(batch: CollectorBatch):
     for payload in inserted_payloads:
         print(json.dumps({"payload_hex": payload}), flush=True)
     return {"accepted": len(batch.readings), "inserted": len(inserted_payloads)}
+
+
+@app.get("/api/collector/readings/today", response_model=list[CollectorDaySummary])
+def get_collector_today_summaries():
+    now = time_ns() // 1_000_000
+    with connect() as connection:
+        rows = connection.execute("""
+            SELECT uuid, average_temperature, average_humidity, lowbattery,
+                   timestamp_ms AS latest_timestamp
+            FROM (
+                SELECT device_uuid AS uuid, lowbattery, timestamp_ms,
+                       AVG(temperature_tenths) OVER (PARTITION BY device_uuid) / 10.0
+                           AS average_temperature,
+                       AVG(humidity_percent) OVER (PARTITION BY device_uuid) / 100.0
+                           AS average_humidity,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY device_uuid ORDER BY timestamp_ms DESC, id DESC
+                       ) AS recency
+                FROM collector_readings
+                WHERE timestamp_ms >= ? AND timestamp_ms <= ?
+            )
+            WHERE recency = 1
+            ORDER BY uuid
+        """, (now - 86_400_000, now)).fetchall()
+    return [dict(row) for row in rows]
+
+
+@app.get("/api/collector/readings", response_model=list[CollectorReadingView])
+def get_collector_readings(period: Literal["day", "week", "month", "all"] = "all"):
+    query = (
+        "SELECT device_uuid AS uuid, temperature_tenths / 10.0 AS temperature, "
+        "humidity_percent / 100.0 AS humidity, lowbattery, timestamp_ms AS timestamp "
+        "FROM collector_readings"
+    )
+    parameters = ()
+    if period != "all":
+        now = time_ns() // 1_000_000
+        duration = {"day": 1, "week": 7, "month": 30}[period] * 86_400_000
+        query += " WHERE timestamp_ms >= ? AND timestamp_ms <= ?"
+        parameters = (now - duration, now)
+    query += " ORDER BY timestamp_ms, id, collector_id"
+    with connect() as connection:
+        rows = connection.execute(query, parameters).fetchall()
+    return [dict(row) for row in rows]
 
 
 @app.get("/api/sensor/data/today", response_model=list[SensorDaySummary])

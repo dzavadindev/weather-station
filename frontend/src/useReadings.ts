@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchReadings, fetchSensors, fetchTodaySummaries } from './api'
+import { fetchReadings, fetchSensors, fetchTodaySummaries, renameSensor } from './api'
 import type { DaySummary, Period, Reading, Sensor } from './consts'
 
 type Result<T> = { key: string; data: T[]; error: string | null }
@@ -42,7 +42,16 @@ export function useReadings(period: Period, requestTime: number, retry: number) 
     return () => controller.abort()
   }, [dayKey])
 
+  async function rename(uuid: string, description: string) {
+    const updated = await renameSensor(uuid, description)
+    setCatalog((current) => ({
+      ...current,
+      data: current.data.map((sensor) => sensor.uuid === updated.uuid ? updated : sensor),
+    }))
+  }
+
   return {
+    rename,
     readings: history.key === historyKey ? history.data : [],
     sensors: catalog.key === dayKey ? catalog.data : [],
     sensorsLoading: catalog.key !== dayKey,
