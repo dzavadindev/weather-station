@@ -46,14 +46,8 @@ GPIO events have kernel monotonic timestamps, so userspace scheduling delay does
 
 ## Manual backend upload
 
-Copy `.env.example` to `.env` in `data-collection/` and set `BACKEND_URL` to the reachable backend address (`http://computer-ip:8000`, **no trailing slash**), `COLLECTOR_TOKEN` to the same long random secret configured in the backend `.env` (or process environment), and `DATABASE_PATH` to the **absolute path of the existing receiver SQLite file**. `.env` is ignored by git. The uploader accepts only plain `KEY=value` lines (no quotes, shell expansion, or inline comments). Keep this file readable only by the service account (`chmod 600 .env`).
-
-Start the backend bound to a LAN-accessible interface rather than localhost (for example `uv run fastapi run --host 0.0.0.0` in `backend/`), configure `COLLECTOR_TOKEN` in `backend/.env` (or its process environment), and allow the Pi to reach that port through your firewall. From `data-collection/`, run:
+Copy `.env.example` to `.env` in `data-collection/` and set `BACKEND_URL` to the reachable backend address (`http://computer-ip:8000`, **no trailing slash**), `COLLECTOR_TOKEN` to the same long random secret configured in the backend `.env` (or process environment), and `DATABASE_PATH` to the **absolute path of the existing receiver SQLite file**. The uploader reads these keys **from the file passed as its argument**. 
 
 ```sh
 ./build/uploader .env
 ```
-
-The receiver can continue writing during uploads. The uploader opens an **existing** database (it will not create a new empty one), creates a persistent collector UUID and an `uploaded_readings` acknowledgement table, registers the Pi's device UUIDs with the backend, then POSTs pending readings in batches of at most 100. Only a complete successful server acknowledgement marks the exact snapshot of rows uploaded; failed transfers leave them pending for a later run. A lost response after server commit is safe to retry because the backend checks the collector UUID and reading ID for duplicates. All original readings remain in the Pi database. Keep the database and SQLite sidecars safe: losing the collector UUID or reusing its identity with different readings will cause backend conflicts. This is a **manual** command; there is no timer or purge yet. New backend records are stored in the separate `collector_readings` table, not exposed by the legacy frontend GET endpoints.
-
-**Security:** plain HTTP exposes the bearer token to anyone able to observe LAN traffic. Use HTTPS or a VPN beyond a trusted private network; never commit the token, and avoid exposing the backend port publicly.
