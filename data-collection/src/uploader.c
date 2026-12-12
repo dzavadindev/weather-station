@@ -296,8 +296,8 @@ static int send_batch(
         fprintf(stderr, "batch acknowledgement missing or invalid; local rows remain pending\n");
         return -1;
     }
-    if (upload_storage_ack(storage, rows, count) < 0) return -1;
-    printf("acknowledged %zu readings (retained locally)\n", count);
+    if (upload_storage_purge(storage, rows, count) < 0) return -1;
+    printf("acknowledged and purged %zu readings\n", count);
     return 0;
 }
 

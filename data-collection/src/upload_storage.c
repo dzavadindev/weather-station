@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
-#include <time.h>
 
 static int error(upload_storage_t *s, const char *what)
 {
@@ -59,11 +58,30 @@ int upload_storage_open(upload_storage_t *s, const char *path)
             "lowbattery, raw_flags, payload_hex FROM readings LIMIT 0",
             &stmt) < 0) return -1;
     sqlite3_finalize(stmt);
-    if (exec(s, "CREATE TABLE IF NOT EXISTS collector_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)") < 0 ||
-        exec(s, "CREATE TABLE IF NOT EXISTS uploaded_readings ("
-                "reading_id INTEGER PRIMARY KEY REFERENCES readings(id), uploaded_at_ms INTEGER NOT NULL)") < 0)
+    if (exec(s, "CREATE TABLE IF NOT EXISTS collector_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)") < 0)
         return -1;
-    return 0;
+
+    /* Older versions retained acknowledged readings. Remove only those rows and
+       their acknowledgement table atomically; unacknowledged rows stay queued. */
+    if (exec(s, "BEGIN IMMEDIATE") < 0) return -1;
+    if (prepare(s, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='uploaded_readings'", &stmt) < 0)
+        goto migration_rollback;
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    stmt = NULL;
+    if (rc == SQLITE_ROW) {
+        if (exec(s, "PRAGMA defer_foreign_keys=ON") < 0 ||
+            exec(s, "DELETE FROM readings WHERE id IN (SELECT reading_id FROM uploaded_readings)") < 0 ||
+            exec(s, "DROP TABLE uploaded_readings") < 0) goto migration_rollback;
+    } else if (rc != SQLITE_DONE) {
+        error(s, "check legacy acknowledgements");
+        goto migration_rollback;
+    }
+    if (exec(s, "COMMIT") == 0) return 0;
+migration_rollback:
+    sqlite3_finalize(stmt);
+    sqlite3_exec(s->db, "ROLLBACK", NULL, NULL, NULL);
+    return -1;
 }
 
 void upload_storage_close(upload_storage_t *s)
@@ -218,8 +236,7 @@ int upload_storage_pending(upload_storage_t *s, upload_reading_t rows[UPLOAD_BAT
             "SELECT r.id, d.uuid, r.timestamp_ms, r.temperature_tenths, "
             "r.humidity_percent, r.lowbattery, r.raw_flags, r.payload_hex "
             "FROM readings r JOIN devices d ON d.id=r.device_id "
-            "LEFT JOIN uploaded_readings u ON u.reading_id=r.id "
-            "WHERE u.reading_id IS NULL ORDER BY r.id LIMIT 100",
+            "ORDER BY r.id LIMIT 100",
             &stmt) < 0) return -1;
     int rc, result = -1;
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -248,61 +265,65 @@ done:
     return result;
 }
 
-int upload_storage_ack(upload_storage_t *s, const upload_reading_t *rows, size_t count)
+int upload_storage_purge(upload_storage_t *s, const upload_reading_t *rows, size_t count)
 {
-    if (!count || count > UPLOAD_BATCH_SIZE) return -1;
+    if (!count || count > UPLOAD_BATCH_SIZE) {
+        snprintf(s->error, sizeof(s->error), "invalid purge batch size");
+        return -1;
+    }
     if (exec(s, "BEGIN IMMEDIATE") < 0) return -1;
     sqlite3_stmt *stmt = NULL;
     int result = -1;
     if (prepare(
             s,
-            "INSERT INTO uploaded_readings(reading_id,uploaded_at_ms) "
-            "SELECT r.id, ? FROM readings r JOIN devices d ON d.id=r.device_id "
-            "WHERE r.id=? AND d.uuid=? AND r.timestamp_ms=? AND r.temperature_tenths=? "
-            "AND r.humidity_percent=? AND r.lowbattery=? AND r.raw_flags=? AND r.payload_hex=? "
-            "AND NOT EXISTS (SELECT 1 FROM uploaded_readings u WHERE u.reading_id=r.id)",
+            "DELETE FROM readings WHERE id=? AND device_id IN "
+            "(SELECT id FROM devices WHERE uuid=?) AND timestamp_ms=? AND temperature_tenths=? "
+            "AND humidity_percent=? AND lowbattery=? AND raw_flags=? AND payload_hex=?",
             &stmt) < 0) goto done;
-    struct timespec now;
-    if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
-        snprintf(s->error, sizeof(s->error), "clock_gettime failed");
-        goto done;
-    }
-    sqlite3_int64 timestamp = (sqlite3_int64)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+
     for (size_t i = 0; i < count; ++i) {
         const upload_reading_t *r = &rows[i];
-        int rc = sqlite3_bind_int64(stmt, 1, timestamp);
-        if (rc == SQLITE_OK)
-            rc = sqlite3_bind_int64(stmt, 2, r->id);
+        int rc = sqlite3_bind_int64(stmt, 1, r->id);
         if (rc == SQLITE_OK)
             rc = sqlite3_bind_text(
                 stmt,
-                3,
+                2,
                 r->device_uuid,
                 -1,
                 SQLITE_TRANSIENT);
         if (rc == SQLITE_OK)
-            rc = sqlite3_bind_int64(stmt, 4, r->timestamp_ms);
+            rc = sqlite3_bind_int64(stmt, 3, r->timestamp_ms);
         if (rc == SQLITE_OK)
-            rc = sqlite3_bind_int(stmt, 5, r->temperature_tenths);
+            rc = sqlite3_bind_int(stmt, 4, r->temperature_tenths);
         if (rc == SQLITE_OK)
-            rc = sqlite3_bind_int(stmt, 6, r->humidity_percent);
+            rc = sqlite3_bind_int(stmt, 5, r->humidity_percent);
         if (rc == SQLITE_OK)
-            rc = sqlite3_bind_int(stmt, 7, r->lowbattery);
+            rc = sqlite3_bind_int(stmt, 6, r->lowbattery);
         if (rc == SQLITE_OK)
-            rc = sqlite3_bind_int(stmt, 8, r->raw_flags);
+            rc = sqlite3_bind_int(stmt, 7, r->raw_flags);
         if (rc == SQLITE_OK)
             rc = sqlite3_bind_text(
                 stmt,
-                9,
+                8,
                 r->payload_hex,
                 -1,
                 SQLITE_TRANSIENT);
-        if (rc != SQLITE_OK || sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(s->db) != 1) {
-            error(s, "acknowledge unchanged reading");
+        if (rc != SQLITE_OK) {
+            error(s, "bind acknowledged reading for purge");
             goto done;
         }
-        sqlite3_reset(stmt);
-        sqlite3_clear_bindings(stmt);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            error(s, "delete acknowledged reading");
+            goto done;
+        }
+        if (sqlite3_changes(s->db) != 1) {
+            snprintf(s->error, sizeof(s->error), "purge failed: acknowledged reading %lld changed or missing", (long long)r->id);
+            goto done;
+        }
+        if (sqlite3_reset(stmt) != SQLITE_OK || sqlite3_clear_bindings(stmt) != SQLITE_OK) {
+            error(s, "reset purge statement");
+            goto done;
+        }
     }
     result = 0;
 done:

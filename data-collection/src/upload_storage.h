@@ -35,8 +35,9 @@ void upload_storage_close(upload_storage_t *storage);
 int upload_storage_collector_id(upload_storage_t *storage, char uuid[37]);
 int upload_storage_devices(upload_storage_t *storage, upload_device_t **devices, size_t *count);
 void upload_storage_free_devices(upload_device_t *devices, size_t count);
-/* Returns up to UPLOAD_BATCH_SIZE unacknowledged rows in ascending ID order. */
+/* Returns up to UPLOAD_BATCH_SIZE queued rows in ascending ID order. */
 int upload_storage_pending(upload_storage_t *storage, upload_reading_t rows[UPLOAD_BATCH_SIZE], size_t *count);
-int upload_storage_ack(upload_storage_t *storage, const upload_reading_t *rows, size_t count);
+/* Atomically deletes only the exact rows confirmed by a complete server acknowledgement. */
+int upload_storage_purge(upload_storage_t *storage, const upload_reading_t *rows, size_t count);
 
 #endif
