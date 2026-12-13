@@ -32,7 +32,7 @@ ctest --test-dir build --output-on-failure
 ./build/receiver --database ./collector.sqlite3
 ```
 
-The receiver runs until stopped. `--database` defaults to `collector.sqlite3` in the current directory; use an **absolute** path in a writable directory for a service. `--packet-log PATH` appends checksum-valid bursts before deduplication; `--raw` prints pulse diagnostics. See `./build/receiver --help` for the device options. Protect the database and its SQLite sidecar files (`-wal`, `-shm`) when moving or backing it up.
+The receiver runs until stopped. `--database` defaults to `collector.sqlite3` in the current directory; use an **absolute** path in a writable directory for a service. `--packet-log PATH` appends checksum-valid bursts before deduplication; `--raw` prints pulse diagnostics. Saved readings and nonfatal dropped-edge/capture warnings go to stdout; fatal errors remain on stderr. In a systemd service, `StandardOutput=null` and `StandardError=journal` suppress routine output while retaining errors. See `./build/receiver --help` for the device options. Protect the database and its SQLite sidecar files (`-wal`, `-shm`) when moving or backing it up.
 
 ## Upload to the backend
 

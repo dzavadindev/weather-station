@@ -404,14 +404,14 @@ static int on_edge(
             // A long idle interval separates bursts. The decoder expects a
             // 2.8-4.2 ms low preamble gap, even if the actual idle is longer.
             if (capture->count == CAPTURE_PULSES) {
-                fprintf(stderr, "Pulse buffer full; capture may be truncated\n");
+                fprintf(stdout, "Pulse buffer full; capture may be truncated\n");
             }
             if (finish_capture(capture, raw, packet_log, dedup) < 0) return -1;
         } else {
             append_pulse(capture, interval);
         }
     } else if (capture->active) {
-        fprintf(stderr, "Out-of-order GPIO edge; dropping partial capture\n");
+        fprintf(stdout, "Out-of-order GPIO edge; dropping partial capture\n");
         capture->active = false;
         capture->count = 0;
     }
@@ -484,7 +484,7 @@ static int run_receiver(
         for (size_t i = 0; i < (size_t)bytes / sizeof(events[0]); ++i) {
             if (last_seqno && events[i].seqno != last_seqno + 1) {
                 fprintf(
-                    stderr,
+                    stdout,
                     "Lost GPIO edges (%u -> %u); dropping partial capture\n",
                     last_seqno,
                     events[i].seqno);

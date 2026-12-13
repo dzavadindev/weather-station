@@ -150,6 +150,26 @@ int main(void)
     assert(fgets(line, sizeof(line), readings));
     assert(strstr(line, "channel_code=2 rolling_id=0x6E"));
     assert(strstr(line, "flags=0x8 lowbattery=1"));
+
+    FILE *warnings = tmpfile();
+    assert(warnings);
+    assert(fflush(stdout) == 0);
+    int saved_stdout = dup(STDOUT_FILENO);
+    assert(saved_stdout >= 0);
+    assert(dup2(fileno(warnings), STDOUT_FILENO) >= 0);
+    struct capture dropped = {.active = true, .last_ns = 100, .last_level = 1};
+    struct gpio_v2_line_event out_of_order = {
+        .timestamp_ns = 100, .id = GPIO_V2_LINE_EVENT_FALLING_EDGE,
+    };
+    assert(on_edge(&dropped, &out_of_order, false, NULL, &dedup) == 0);
+    assert(fflush(stdout) == 0);
+    assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
+    assert(close(saved_stdout) == 0);
+    rewind(warnings);
+    assert(fgets(line, sizeof(line), warnings));
+    assert(strstr(line, "Out-of-order GPIO edge; dropping partial capture"));
+    fclose(warnings);
+
     storage_close(dedup.storage);
     sqlite3 *db = NULL;
     assert(sqlite3_open_v2(database_path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
