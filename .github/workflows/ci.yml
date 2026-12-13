@@ -2,9 +2,10 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop]
   push:
-    branches: [main]
+    branches: [main, develop]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -32,9 +33,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Enable Corepack
+        run: corepack enable
+
       - name: Install frontend dependencies
         working-directory: frontend
-        run: yarn install --immutable --non-interactive
+        run: yarn install --immutable
 
       - name: Lint frontend
         working-directory: frontend
@@ -45,7 +49,7 @@ jobs:
         run: yarn tsc -b
 
   build:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -75,9 +79,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Enable Corepack
+        run: corepack enable
+
       - name: Install frontend dependencies
         working-directory: frontend
-        run: yarn install --immutable --non-interactive
+        run: yarn install --immutable
 
       - name: Build frontend
         working-directory: frontend
@@ -89,3 +96,61 @@ jobs:
           path: frontend/dist/
           retention-days: 1
           if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate release tag is on main
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch origin refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+
+      - name: Normalize GHCR image names
+        id: image
+        run: echo "repository=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish backend
+        uses: docker/build-push-action@v7
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ghcr.io/${{ steps.image.outputs.repository }}-backend:${{ github.ref_name }}
+            ghcr.io/${{ steps.image.outputs.repository }}-backend:latest
+            ghcr.io/${{ steps.image.outputs.repository }}-backend:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ steps.image.outputs.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+
+      - name: Publish frontend
+        uses: docker/build-push-action@v7
+        with:
+          context: ./frontend
+          push: true
+          tags: |
+            ghcr.io/${{ steps.image.outputs.repository }}-frontend:${{ github.ref_name }}
+            ghcr.io/${{ steps.image.outputs.repository }}-frontend:latest
+            ghcr.io/${{ steps.image.outputs.repository }}-frontend:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ steps.image.outputs.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
