@@ -50,6 +50,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class UploadTests(unittest.TestCase):
+    def test_help(self):
+        result = subprocess.run([UPLOADER, '--help'], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('CONFIG_FILE defaults to .conf', result.stdout)
+        self.assertIn('DATABASE_PATH', result.stdout)
+
     def test_existing_rows_batches_retry_and_acknowledgement(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / 'collector.sqlite3'
@@ -66,12 +72,12 @@ class UploadTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                cfg = Path(directory) / '.env'
+                cfg = Path(directory) / '.conf'
                 cfg.write_text(f'BACKEND_URL=http://127.0.0.1:{server.server_port}\n'
                                f'COLLECTOR_TOKEN=test-secret\nDATABASE_PATH={db_path}\n')
 
                 def run():
-                    return subprocess.run([UPLOADER, str(cfg)], capture_output=True, text=True, timeout=15, check=False)
+                    return subprocess.run([UPLOADER], cwd=directory, capture_output=True, text=True, timeout=15, check=False)
 
                 failed = run()
                 self.assertNotEqual(failed.returncode, 0, failed.stderr)
@@ -135,7 +141,7 @@ class UploadTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                cfg = Path(directory) / '.env'
+                cfg = Path(directory) / '.conf'
                 cfg.write_text(f'BACKEND_URL=http://127.0.0.1:{server.server_port}\n'
                                f'COLLECTOR_TOKEN=test-secret\nDATABASE_PATH={db_path}\n')
                 result = subprocess.run([UPLOADER, str(cfg)], capture_output=True, text=True, timeout=15, check=False)
@@ -178,7 +184,7 @@ class UploadTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                cfg = Path(directory) / '.env'
+                cfg = Path(directory) / '.conf'
                 cfg.write_text(f'BACKEND_URL=http://127.0.0.1:{server.server_port}\n'
                                f'COLLECTOR_TOKEN=test-secret\nDATABASE_PATH={db_path}\n')
                 result = subprocess.run([UPLOADER, str(cfg)], capture_output=True, text=True, timeout=15, check=False)

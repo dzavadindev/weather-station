@@ -1,53 +1,57 @@
-# Pi data collection (C)
+# Pi data collection
 
-This receiver configures a CC1101 over Linux SPI, timestamps both edges of its GDO0 asynchronous data output using the Linux GPIO character-device v2 API, and feeds the measured pulse durations to the Oregon v3 decoder. It saves one deduplicated reading per sensor transmission to a local SQLite database before printing it to stdout, and can append a pre-deduplication diagnostic packet log. 
+Two C programs collect readings from Oregon v3 wireless sensors on a Raspberry Pi:
+
+- **`receiver`** listens through a CC1101 radio, saves deduplicated readings in a local SQLite database, and prints saved readings to stdout. Optional raw pulse output and a packet log help diagnose reception.
+- **`uploader`** sends pending readings to the backend in batches. It registers devices, retries failed uploads safely, and removes readings from the Pi database only after the backend acknowledges them. Run it manually or schedule it with a systemd timer.
 
 ## Hardware
 
-The defaults assume a Raspberry Pi Zero 2, SPI0 CE0, and a CC1101 with a **26 MHz crystal**:
+The defaults assume a Raspberry Pi Zero 2, a CC1101 with a **26 MHz crystal**, SPI0 CE0 (`/dev/spidev0.0`), and GDO0 on GPIO25 (`/dev/gpiochip0`, line 25):
 
 | CC1101 | Pi GPIO (BCM) | Physical pin |
 | --- | --- | --- |
 | VCC | 3.3 V | 1 or 17 |
 | GND | Ground | 6 |
-| SCK | GPIO11 / SPI0 SCLK | 23 |
-| MOSI / SI | GPIO10 / SPI0 MOSI | 19 |
-| MISO / SO | GPIO9 / SPI0 MISO | 21 |
-| CSN | GPIO8 / SPI0 CE0 | 24 |
+| SCK | GPIO11 | 23 |
+| MOSI / SI | GPIO10 | 19 |
+| MISO / SO | GPIO9 | 21 |
+| CSN | GPIO8 | 24 |
 | GDO0 | GPIO25 | 22 |
 
-**Use 3.3 V only**; check the module's actual crystal and pin labels before wiring. Do not connect GDO0 to the SPI chip-select GPIO. Radio settings (433.92 MHz, asynchronous ASK/OOK, GDO0 serial data) are carried over from the previous ESP receiver and require the 26 MHz crystal. The kernel GPIO line offset defaults to 25 on `/dev/gpiochip0`; verify the chip/offset on your Pi (for example with `gpioinfo -c gpiochip0 25`).
+**Use 3.3 V, not 5 V.** Enable SPI with `sudo raspi-config` (Interface Options → SPI), reboot, and check that `/dev/spidev0.0` exists. The receiver also needs permission to open `/dev/gpiochip0`. Verify your chip and line if your wiring differs; `./build/receiver --help` lists the overrides. Keep the Pi clock synchronized for accurate timestamps.
 
-Enable SPI with `sudo raspi-config` → Interface Options → SPI, then reboot and check that `/dev/spidev0.0` exists. The program also needs access to `/dev/gpiochip0`. 
+## Build and receive
 
-## Build and run
-
-Requires a C compiler, CMake 3.22+, Linux GPIO/SPI UAPI headers (`linux/gpio.h` and `linux/spi/spidev.h`), and SQLite development headers and library (`sudo apt install libsqlite3-dev` on Raspberry Pi OS). For the separate `uploader` target, install libcurl development files (`sudo apt install libcurl4-openssl-dev`); CMake skips this target with a warning if they are missing.
+On Raspberry Pi OS, install a C compiler, CMake 3.22+, SQLite development files (`libsqlite3-dev`), and libcurl development files (`libcurl4-openssl-dev`). The uploader target is skipped if libcurl is unavailable. From `data-collection/`:
 
 ```sh
-cd data-collection
 cmake -S . -B build
 cmake --build build
 ctest --test-dir build --output-on-failure
-./build/receiver --packet-log packet-observations.log
+./build/receiver --database ./collector.sqlite3
 ```
 
-`--packet-log PATH` appends one line per **checksum-valid burst, before deduplication** to a separate file. Each line contains its estimated UTC Unix `timestamp_ms` (at the beginning of the preamble), type, channel code, rolling ID, temperature in tenths of a degree Celsius, humidity percent, flags, and all 17 payload nibbles in hex. Bursts in the same capture get separate timestamps derived from their GPIO edge offsets. The Pi's clock should be synchronized for meaningful UTC times. The packet log is mainlt for protocol analysis.
+The receiver runs until stopped. `--database` defaults to `collector.sqlite3` in the current directory; use an **absolute** path in a writable directory for a service. `--packet-log PATH` appends checksum-valid bursts before deduplication; `--raw` prints pulse diagnostics. See `./build/receiver --help` for the device options. Protect the database and its SQLite sidecar files (`-wal`, `-shm`) when moving or backing it up.
 
-The receiver creates `collector.sqlite3` in its current working directory by default; `--database PATH` selects another file. For a service, use an **absolute** path in a writable directory. SQLite may create `-wal` and `-shm` sidecar files; keep them alongside the database. If a database write fails, the receiver reports an error and exits rather than claiming the reading was saved.
+## Upload to the backend
 
-`devices` maps each observed `(channel_code, rolling_id)` to a persistent UUID and optional label. `readings` has a non-reused integer `id`, device foreign key, UTC `timestamp_ms`, integer `temperature_tenths`, integer `humidity_percent`, provisional boolean `lowbattery`, `raw_flags`, and the 17 decoded nibbles as `payload_hex`. 
+Copy `.conf.example` to `.conf` and edit the three values:
 
-Stdout contains `reading` lines **after a successful SQLite insert**: the first valid burst per `(channel_code, rolling_id)` in a one-second monotonic-time window becomes one reading, emitted after that window closes. A later transmission is kept even when its temperature and humidity have not changed. The `reading` line uses the first burst's timestamp and packet fields; the packet log continues to record **every** valid burst. `lowbattery=1` is a **provisional** interpretation of the payload flags. 
+```text
+BACKEND_URL=http://backend-host:8000
+COLLECTOR_TOKEN=the-same-secret-as-the-backend
+DATABASE_PATH=/absolute/path/to/collector.sqlite3
+```
 
-With `--raw`, stdout also includes each capture's `level:duration_us` intervals, including captures that did not decode. Diagnostic radio information and edge-loss warnings go to stderr. Override defaults with `--spi PATH`, `--gpiochip PATH`, and `--gdo OFFSET`. 
-
-GPIO events have kernel monotonic timestamps, so userspace scheduling delay does not directly affect measured pulse widths. A 10 ms edge-free interval ends a capture. The unbounded final level is capped for decoding, and a long idle-low gap is normalized to the decoder's preamble-gap range. Lost edges (detected by event sequence numbers) cause the partial capture to be discarded.
-
-## Manual backend upload
-
-Copy `.env.example` to `.env` in `data-collection/` and set `BACKEND_URL` to the reachable backend address (`http://computer-ip:8000`, **no trailing slash**), `COLLECTOR_TOKEN` to the same long random secret configured in the backend `.env` (or process environment), and `DATABASE_PATH` to the **absolute path of the existing receiver SQLite file**. The uploader reads these keys **from the file passed as its argument**. 
+`BACKEND_URL` must be reachable from the Pi and have no trailing slash; `COLLECTOR_TOKEN` must match the backend's `.env`. `DATABASE_PATH` must point to the **existing receiver database**: the uploader will not create one. The config accepts plain `KEY=value` lines without quotes, shell expansion, or inline comments. Keep `.conf` private (`chmod 600 .conf`); it is ignored by Git.
 
 ```sh
-./build/uploader .env
+./build/uploader           # reads .conf in the current directory
+./build/uploader /absolute/path/to/uploader.conf  # explicit config for a service
+./build/uploader --help
 ```
+
+For systemd, keep the uploader config outside the repository (for example, `/etc/weather-station/uploader.conf`) and pass that absolute path to the uploader service. Make it readable by the service account, and back it up securely because it contains the token.
+
+The receiver can continue writing during uploads. If the backend is down, pending readings stay in SQLite for the next run. Successful uploads remove acknowledged readings from the Pi database; back up the database to preserve pending readings and persistent collector/device identities. The backend must listen on an address reachable from the Pi; see `../backend/README.md`. Plain HTTP exposes the token on the network, so use HTTPS or a VPN outside a trusted LAN.

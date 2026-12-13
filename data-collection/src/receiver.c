@@ -497,12 +497,24 @@ static int run_receiver(
     }
 }
 
-static void usage(const char *name)
+static void usage(FILE *stream, const char *name)
 {
-    fprintf(
-        stderr,
-        "Usage: %s [--spi PATH] [--gpiochip PATH] [--gdo OFFSET] [--database PATH] [--packet-log PATH] [--raw]\n",
-        name);
+    fprintf(stream,
+            "Usage: %s [OPTIONS]\n"
+            "Receive Oregon v3 sensor transmissions from a CC1101 and save readings to SQLite.\n"
+            "\n"
+            "Options:\n"
+            "  --spi PATH         SPI device (default: /dev/spidev0.0)\n"
+            "  --gpiochip PATH    GPIO chip (default: /dev/gpiochip0)\n"
+            "  --gdo OFFSET       GDO0 line offset (default: 25)\n"
+            "  --database PATH    SQLite database (default: ./collector.sqlite3)\n"
+            "  --packet-log PATH  Append checksum-valid bursts before deduplication\n"
+            "  --raw              Print captured pulse durations for debugging\n"
+            "  --help             Show this help and exit\n"
+            "\n"
+            "Readings are printed after they are saved. Use an absolute database path\n"
+            "in a writable directory when running as a service.\n",
+            name);
 }
 
 int main(int argc, char **argv)
@@ -517,7 +529,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--raw")) {
             raw = true;
         } else if (!strcmp(argv[i], "--help")) {
-            usage(argv[0]);
+            usage(stdout, argv[0]);
             return 0;
         } else if (!strcmp(argv[i], "--spi") && i + 1 < argc) {
             spi_path = argv[++i];
@@ -532,12 +544,12 @@ int main(int argc, char **argv)
             errno = 0;
             unsigned long number = strtoul(argv[++i], &end, 10);
             if (errno || *end || number > UINT_MAX) {
-                usage(argv[0]);
+                usage(stderr, argv[0]);
                 return 2;
             }
             offset = (unsigned)number;
         } else {
-            usage(argv[0]);
+            usage(stderr, argv[0]);
             return 2;
         }
     }
