@@ -1,52 +1,36 @@
 # Weather station backend
 
-FastAPI service backed by a local SQLite file.
+FastAPI service that stores temperature and humidity readings in SQLite. Pi collector and legacy sensor data are kept separate.
+
+## Features
+
+- **Pi uploads:** Register devices with `POST /api/collector/devices`, then upload batches of 1–100 readings with `POST /api/collector/readings`. Exact retries are safe; conflicting identities or reading IDs return 409.
+- **Legacy uploads:** Register sensors with `POST /api/sensor/register`, then send an array of readings to `POST /api/sensor/data`.
+- **Display:** List devices and readings with `GET /api/collector/devices`, `GET /api/collector/readings`, `GET /api/sensor/`, and `GET /api/sensor/data`. The readings endpoints accept `period=day|week|month|all` (default `all`); their `/today` variants summarize the rolling last 24 hours. Rename a Pi device with `PATCH /api/collector/devices/{uuid}` and `{ "description": "Living room" }`.
+
+All POST routes require `Authorization: Bearer <COLLECTOR_TOKEN>`. Timestamps are Unix UTC milliseconds; collector display temperatures are °C and humidity is 0–1. See `/docs` for payload schemas and additional filters.
 
 ## Run
 
-From `backend/`:
+From `backend/` (Python 3.14+ and `uv`), create `.env`:
+
+```text
+COLLECTOR_TOKEN=<long-random-secret>
+# Optional: DATABASE_PATH=/absolute/path/to/sensor_data.sqlite3
+```
+
+Keep `.env` private and untracked. The default database is `backend/data/sensor_data.sqlite3`; it and its tables are created on first use. There are no automatic schema migrations. Process environment values override `.env`; `BACKEND_ENV_FILE` can select another file.
 
 ```sh
 uv run fastapi dev
 ```
 
-Copy `backend/.env.example` to `backend/.env` and set `COLLECTOR_TOKEN` to the same long random secret as the Pi. Keep `.env` private (`chmod 600 .env`) and never commit it. The backend reads this file from the `backend/` directory regardless of its working directory. It supports plain `KEY=value` lines for `COLLECTOR_TOKEN` and optional `DATABASE_PATH`, with blank lines and whole-line `#` comments; it does not interpret quotes, shell variables, `~`, or inline comments. Process environment values take precedence (even an empty `COLLECTOR_TOKEN`, which disables POST authentication); set `BACKEND_ENV_FILE` to an explicit file path if needed. A missing default `.env` remains optional, but a missing explicitly configured file or invalid file fails data-provision POSTs closed. Changes to `.env` are picked up on the next request.
+Check `http://localhost:8000/api/health`, browse `http://localhost:8000/docs`, or try `curl 'http://localhost:8000/api/collector/readings?period=day'` after uploading data.
 
-By default, data is stored in `backend/data/sensor_data.sqlite3`. Set `DATABASE_PATH` in `.env` or the process environment to use another SQLite file (prefer an absolute path); the database and tables are created on first use. Schema migrations are not supported during development: delete the old SQLite file (including any `-wal` and `-shm` files) while the backend is stopped before starting with a changed schema.
+For a Pi on another machine, run `uv run fastapi run --host 0.0.0.0` and restrict the port with a firewall. On the Pi, copy `../data-collection/.conf.example` to `../data-collection/.conf`; set its `BACKEND_URL` (no trailing slash), matching `COLLECTOR_TOKEN`, and absolute path to the Pi receiver's SQLite database. From `data-collection/`, run `./build/uploader .conf` to upload collected readings.
 
-## Pi collector intake
+**Access:** GET routes and the device-rename PATCH are unauthenticated. Keep the service on a trusted network; use HTTPS or a VPN when sending the token over an untrusted network. Never put the token in frontend code.
 
-Set `COLLECTOR_TOKEN` in the backend `.env` (or process environment) to the same long random secret as the Pi's `data-collection/.env`; without it, data-provision POSTs fail closed with HTTP 503. All four POST routes require `Authorization: Bearer <token>`; missing or invalid credentials get HTTP 401. Bind to a LAN-accessible host if the Pi is on another machine (for example `uv run fastapi run --host 0.0.0.0`); restrict the port with your firewall. Plain HTTP reveals the token to observers: use HTTPS or a VPN outside a trusted private network.
+## Tests and sample data
 
-The Pi registers devices with `POST /api/collector/devices` (`collector_id`, `uuid`, `channel_code`, `rolling_id`, optional `label`), then sends batches of up to 100 to `POST /api/collector/readings` (`collector_id`, `readings`). Each reading contains its local integer `id`, `device_uuid`, Unix UTC `timestamp_ms`, integer `temperature_tenths`, integer `humidity_percent`, boolean `lowbattery`, integer `raw_flags`, and uppercase 17-digit `payload_hex`. If `label` is omitted or null on first registration, the device is named `sensor N` (N is the number of registered collector devices plus one). Registration retries do not change the stored name, even if they supply a different label; use PATCH to rename. Exact registration/readings retries succeed; conflicting identities or reused reading IDs with changed content return 409. A successful response reports `accepted` and `inserted` after commit; the backend prints newly inserted payloads. These normalized collector tables are separate from the legacy `sensor_data` GET API. The Pi does not delete local records after upload.
-
-## API
-
-- `POST /api/sensor/register` accepts `{ "uuid": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "description": "Outside" }`. `description` is optional; when omitted, it becomes `Sensor N`, where N is the current number of registered sensors plus one. Returns HTTP 201 with `{ "uuid", "description" }`; duplicate UUIDs return HTTP 409.
-- `GET /api/sensor/` returns all registered sensors as `{ "uuid", "description" }` objects.
-- `POST /api/sensor/data` accepts a JSON **array** of `{ "uuid": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "humidity": 0.55, "temperature": 21.4, "battery": 0.9, "timestamp": 1730000000000 }` readings. Every UUID must already be registered, or the whole batch is rejected with HTTP 400. Humidity and battery must be finite numbers between 0 and 1; temperature must be a finite number; timestamp must be a nonnegative integer Unix UTC timestamp in milliseconds. Returns HTTP 201 and `{"inserted": N}`. Invalid input returns HTTP 422.
-- `GET /api/sensor/data/today` returns one summary per sensor with readings in the rolling last 24 hours: `{ "uuid", "average_humidity", "average_temperature", "battery", "latest_timestamp" }`. Humidity and temperature are arithmetic means of all readings for that sensor in the window; battery and `latest_timestamp` come from its most recent reading (ties at the same timestamp use the most recently inserted reading). The window includes its start and the current server time, excluding future readings. Sensors without recent readings are omitted. Despite the endpoint name, this is not a local calendar-day summary.
-- `GET /api/sensor/data?period=week&device=aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa` returns readings in ascending timestamp order. `period` accepts `day` (rolling 24 hours), `week` (rolling 7 days), `month` (rolling 30 days), or `all` (no time bound). Rolling windows start inclusively and include readings through the current server time; future readings are excluded. Repeat `device` to select multiple sensor UUIDs; omit it for all devices. Alternatively, optional `from` (inclusive) and `to` (exclusive) select an explicit range using nonnegative Unix UTC milliseconds. Either bound can be omitted, and equal bounds return no readings. `period` cannot be combined with `from` or `to` (even for `all`); omit all time parameters to return all readings. Invalid parameters or `from > to` return HTTP 422.
-
-## Collector display API
-
-- `GET /api/collector/devices` returns every registered collector device as `{ "uuid", "description" }`, including devices with no readings. `description` is the stored `collector_devices.label` (or `sensor N` for new registrations without a label). Older rows with a null label display `sensor N` based on their registration order until renamed.
-- `GET /api/collector/readings?period=day|week|month|all` returns `{ "uuid", "temperature", "humidity", "lowbattery", "timestamp" }` readings ordered by timestamp, then reading ID. Temperature is in °C (`temperature_tenths / 10`), humidity is a fraction (`humidity_percent / 100`), `lowbattery` is a boolean, and `timestamp` is Unix UTC milliseconds. `day`, `week`, and `month` mean rolling 24-hour, 7-day, and 30-day windows, inclusive of their start and current server time; future readings are excluded. `all` (also the default when `period` is omitted) includes all readings. Invalid periods return HTTP 422.
-- `GET /api/collector/readings/today` returns `{ "uuid", "average_temperature", "average_humidity", "lowbattery", "latest_timestamp" }` for each device with readings in the rolling last 24 hours (not a calendar day). Averages use all readings in that window in the same units as above; `lowbattery` and `latest_timestamp` come from the most recent reading, breaking ties by reading ID. Devices without recent readings are omitted.
-- `PATCH /api/collector/devices/{uuid}` accepts `{ "description": "Living room" }` and returns `{ "uuid", "description" }`. The name is trimmed, must be nonblank and at most 100 characters; invalid input returns HTTP 422 and an unknown UUID returns HTTP 404. Changes persist across registration retries.
-
-**Access limitation:** These collector GETs and PATCH do not use bearer authentication so a browser frontend does not need the Pi's collector token. Anyone who can reach the backend can read device names and telemetry and rename devices; the collector token protects only data-provision POSTs. Do not expose this API to untrusted networks without access controls at a reverse proxy or other trusted boundary (and use HTTPS when crossing untrusted networks). Do not put the collector token in frontend code.
-
-## Seed mock data
-
-```sh
-uv run python -m backend.seed
-```
-
-Registers stable `Bathroom` and `Balcony` UUIDs (if not already present) and inserts 48 readings per sensor, 30 minutes apart, ending at the current UTC minute. Bathroom stays near 23–25 °C and 45–50% humidity; Balcony warms from roughly 4–5 °C toward 9–10 °C and cools again, with 30–45% humidity. Small deterministic variations keep the curves realistic. Rerunning the seed adds another 96 readings; it does not delete existing data, including sensors from an earlier seed version. For exactly these two sensors, start with a fresh database.
-
-## Tests
-
-```sh
-uv run python -m unittest discover -s tests
-```
+From `backend/`, run `uv run python -m unittest discover -s tests`. For sample legacy readings, run `uv run python -m backend.seed` (adds data on every run).

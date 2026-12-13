@@ -301,14 +301,34 @@ static int send_batch(
     return 0;
 }
 
+static void usage(FILE *stream, const char *name)
+{
+    fprintf(stream,
+            "Usage: %s [CONFIG_FILE]\n"
+            "Upload pending readings from the receiver's SQLite database.\n"
+            "\n"
+            "CONFIG_FILE defaults to .conf in the current directory and must contain:\n"
+            "  BACKEND_URL      Backend URL (http(s)://host:port, no trailing slash)\n"
+            "  COLLECTOR_TOKEN  Bearer token matching the backend\n"
+            "  DATABASE_PATH    Path to the existing receiver SQLite database\n"
+            "\n"
+            "Use plain KEY=value lines without quotes or inline comments.\n"
+            "--help shows this message. Failed uploads remain pending for retry.\n",
+            name);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--help")) {
+        usage(stdout, argv[0]);
+        return 0;
+    }
     if (argc > 2) {
-        fprintf(stderr, "usage: %s [path/to/.env]\n", argv[0]);
+        usage(stderr, argv[0]);
         return 1;
     }
     config_t cfg = {0};
-    if (config_load(argc == 2 ? argv[1] : ".env", &cfg) < 0) return 1;
+    if (config_load(argc == 2 ? argv[1] : ".conf", &cfg) < 0) return 1;
     upload_storage_t storage;
     if (upload_storage_open(&storage, cfg.database) < 0) {
         fprintf(stderr, "database: %s\n", storage.error);
