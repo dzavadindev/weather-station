@@ -35,7 +35,7 @@ The receiver runs until stopped. `--database` defaults to `collector.sqlite3` in
 
 ## Legacy C uploader
 
-Do not run the legacy uploader or its timer against the same database while the Python API is running. For manual use or rollback, copy `../uploader/.conf.example` to `.conf` and edit the three values:
+Do not run the legacy uploader against the same database while the Python API is running. The [systemd timer](../uploader/DEPLOY.md) now calls the Python API instead. For manual use or rollback, copy `../uploader/.conf.example` to `.conf` and edit the three values:
 
 ```text
 BACKEND_URL=http://backend-host:8000

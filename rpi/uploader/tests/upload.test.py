@@ -1,15 +1,19 @@
 import asyncio
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
 from config import Settings
 from main import create_app
+from scheduled_upload import main as scheduled_upload
 
 TOKEN = "test-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -180,6 +184,64 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
             saved = db.execute("SELECT value FROM collector_meta WHERE key='collector_id'").fetchone()[0]
         self.assertEqual(identities, {saved})
         self.assertEqual(self.pending_ids(), [])
+
+
+class ScheduledUploadTests(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = directory / "uploader.conf"
+        config.write_text(
+            f"BACKEND_URL=http://backend.test\nCOLLECTOR_TOKEN={TOKEN}\n"
+            f"DATABASE_PATH={directory / 'collector.sqlite3'}\n",
+            encoding="utf-8",
+        )
+        self.enterContext(patch.dict(os.environ, {"UPLOADER_CONFIG": str(config)}, clear=True))
+
+    def run_scheduled(self, handler):
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = scheduled_upload(transport=httpx.MockTransport(handler))
+        output = stdout.getvalue() + stderr.getvalue()
+        self.assertNotIn(TOKEN, output)
+        return status, output
+
+    def test_posts_to_local_api_with_configured_token(self):
+        def api(request):
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(str(request.url), "http://127.0.0.1:8081/upload")
+            self.assertEqual(request.headers["Authorization"], AUTH["Authorization"])
+            self.assertEqual(request.content, b"")
+            return httpx.Response(200, json={"uploaded": 12})
+
+        status, output = self.run_scheduled(api)
+        self.assertEqual(status, 0)
+        self.assertIn("12 readings uploaded", output)
+
+    def test_in_progress_upload_is_a_successful_skip(self):
+        status, output = self.run_scheduled(lambda request: httpx.Response(409))
+        self.assertEqual(status, 0)
+        self.assertIn("already running", output)
+
+    def test_errors_and_invalid_counts_fail_without_printing_response_bodies(self):
+        for response in (
+            httpx.Response(401, text=TOKEN),
+            httpx.Response(504, text=TOKEN),
+            httpx.Response(200, json={"uploaded": True}),
+        ):
+            with self.subTest(status=response.status_code):
+                status, _ = self.run_scheduled(lambda request: response)
+                self.assertEqual(status, 1)
+
+    def test_read_timeout_does_not_repeat_the_upload_request(self):
+        calls = 0
+
+        def api(request):
+            nonlocal calls
+            calls += 1
+            raise httpx.ReadTimeout("no response", request=request)
+
+        status, _ = self.run_scheduled(api)
+        self.assertEqual((status, calls), (1, 1))
 
 
 if __name__ == "__main__":
