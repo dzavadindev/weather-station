@@ -1,0 +1,16 @@
+[Unit]
+Description=Weather station radio receiver
+
+[Service]
+Type=exec
+User=weather
+Group=weather
+SupplementaryGroups=spi gpio
+ExecStart=/home/weather/ws-build/receiver --database /home/weather/data/collector.sqlite3
+Restart=always
+RestartSec=5s
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

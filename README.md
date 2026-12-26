@@ -49,7 +49,7 @@ SQLite persists in the Compose `backend_data` volume: `compose down` keeps it, *
 
 Backend: `cd backend && uv run python -m unittest discover -s tests`. Frontend: `cd frontend && yarn test && yarn lint && yarn build`.
 
-See the [Pi collector](data-collection/README.md), [backend](backend/README.md), and [frontend](frontend/README.md) READMEs for setup details. Planned work includes GCP deployment, AI plant-care advice, and aggregation that accounts for sensors reporting a few seconds apart.
+See the [Pi receiver](rpi/receiver/README.md), [Pi uploader API](rpi/uploader/README.md), [backend](backend/README.md), and [frontend](frontend/README.md) READMEs for setup details. Planned work includes GCP deployment, AI plant-care advice, and aggregation that accounts for sensors reporting a few seconds apart.
 
 ## In progress
 
@@ -57,7 +57,6 @@ These are planned or under development, not shipped yet:
   - GCP cloud deployment and continuous delivery (CD)
   - AI integration for personalized plant-care advice based on historical data
 
-See the Pi data-collection README for receiver and manual uploader setup, and the backend README and frontend README for their respective services.
 
 ## Notes to self
 

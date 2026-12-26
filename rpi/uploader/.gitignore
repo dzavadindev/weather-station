@@ -1,0 +1,14 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Local config and Python environment
+.conf
+.env
+.venv/
+
+# OS files
+.DS_Store
+Thumbs.db

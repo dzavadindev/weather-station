@@ -1,0 +1,25 @@
+[Unit]
+Description=Weather station Pi uploader API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=weather
+Group=weather
+WorkingDirectory=/home/weather/weather-station/rpi/uploader
+Environment=UPLOADER_CONFIG=/home/weather/uploader.conf
+ExecStart=/home/weather/weather-station/rpi/uploader/.venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8081 --workers 1
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/weather/data
+
+[Install]
+WantedBy=multi-user.target

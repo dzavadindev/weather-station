@@ -5,7 +5,7 @@ from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_FILE = BACKEND_DIR / ".env"
-ALLOWED_KEYS = {"COLLECTOR_TOKEN", "DATABASE_PATH"}
+ALLOWED_KEYS = {"COLLECTOR_TOKEN", "DATABASE_PATH", "RPI_URL"}
 
 
 class ConfigError(ValueError):

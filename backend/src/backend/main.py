@@ -1,10 +1,13 @@
+import asyncio
 import json
 import sqlite3
 from hmac import compare_digest
 from time import time_ns
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -16,18 +19,18 @@ app = FastAPI()
 
 def require_collector_token(authorization: Annotated[str | None, Header()] = None):
     try:
-        token = load_settings().get("COLLECTOR_TOKEN")
+        settings = load_settings()
     except ConfigError as exc:
         raise HTTPException(status_code=503, detail="Collector configuration is invalid.") from exc
+    token = settings.get("COLLECTOR_TOKEN")
     if not token:
         raise HTTPException(status_code=503, detail="Collector authentication is not configured.")
-    if not authorization or not authorization.startswith("Bearer ") or not compare_digest(
-        authorization[7:], token
-    ):
+    if not authorization or not compare_digest(authorization.encode(), f"Bearer {token}".encode()):
         raise HTTPException(
             status_code=401, detail="Invalid collector credentials.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return settings
 
 
 class CollectorDevice(BaseModel):
@@ -362,3 +365,63 @@ def get_sensor_data(
     with connect() as connection:
         rows = connection.execute(query, parameters).fetchall()
     return [dict(row) for row in rows]
+
+
+class UploadResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    uploaded: int = Field(strict=True, ge=0, description="Readings acknowledged and removed from the Pi queue.")
+
+
+class UploadFailure(UploadResult):
+    error: Literal["upload_timeout", "backend_error", "storage_error"]
+
+
+@app.post("/api/collector/upload", response_model=UploadResult)
+async def trigger_upload(
+    settings: Annotated[dict[str, str], Depends(require_collector_token)],
+    timeout_seconds: Annotated[int, Query(ge=1, le=3660)] = 135,
+):
+    """Ask the Pi to drain its queue and wait for the confirmed upload count."""
+    rpi_url = settings.get("RPI_URL", "")
+    token = settings["COLLECTOR_TOKEN"]
+    try:
+        url = urlsplit(rpi_url)
+        port = url.port
+        if (
+            url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+            or port == 0 or any(char.isspace() for char in rpi_url) or any(char in rpi_url for char in "?#")
+            or not all(33 <= ord(char) <= 126 for char in token)
+        ):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(503, "Configure an HTTP(S) RPI_URL and a valid collector token.") from None
+
+    try:
+        async with asyncio.timeout(timeout_seconds), httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout_seconds, connect=min(10, timeout_seconds)),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            response = await client.post(
+                f"{rpi_url.rstrip('/')}/upload", headers={"Authorization": f"Bearer {token}"},
+            )
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise HTTPException(504, "The Pi did not respond in time; upload progress is unknown.") from exc
+    except httpx.InvalidURL as exc:
+        raise HTTPException(503, "RPI_URL is invalid.") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(502, "Could not reach the Pi uploader; upload progress is unknown.") from exc
+
+    if response.status_code == 409:
+        raise HTTPException(409, "An upload is already running on the Pi.")
+    try:
+        if response.status_code == 200:
+            return UploadResult.model_validate_json(response.content)
+        if response.status_code in {500, 502, 504}:
+            failure = UploadFailure.model_validate(response.json()["detail"])
+            raise HTTPException(
+                504 if response.status_code == 504 else 502, failure.model_dump(),
+            )
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(502, "The Pi uploader returned an invalid response.") from exc
+    raise HTTPException(502, "The Pi uploader returned an unexpected status.")

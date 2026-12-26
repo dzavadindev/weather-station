@@ -1,0 +1,9 @@
+[Unit]
+Description=Upload weather station readings
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=weather
+ExecStart=/home/weather/ws-build/uploader /home/weather/uploader.conf

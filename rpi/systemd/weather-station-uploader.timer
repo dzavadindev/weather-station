@@ -1,0 +1,10 @@
+[Unit]
+Description=Upload weather station readings at midnight and noon
+
+[Timer]
+OnCalendar=*-*-* 00,12:00:00
+Persistent=true
+Unit=weather-station-uploader.service
+
+[Install]
+WantedBy=timers.target
