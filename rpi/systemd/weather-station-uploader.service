@@ -6,9 +6,9 @@ After=uploader-trigger.service
 [Service]
 Type=oneshot
 User=weather
-WorkingDirectory=/home/weather/weather-station/rpi/uploader
+WorkingDirectory=/home/weather/ws-build/
 Environment=UPLOADER_CONFIG=/home/weather/uploader.conf
-ExecStart=/home/weather/weather-station/rpi/uploader/.venv/bin/python -m scheduled_upload
+ExecStart=python3 -m scheduled_upload
 TimeoutStartSec=62min
 NoNewPrivileges=true
 ProtectSystem=strict

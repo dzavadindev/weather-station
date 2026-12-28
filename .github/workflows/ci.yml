@@ -27,7 +27,7 @@ jobs:
 
       - name: Test backend
         working-directory: backend
-        run: uv run --locked python -m unittest discover -s tests
+        run: uv run --locked pytest
 
       - uses: actions/setup-node@v7
         with:

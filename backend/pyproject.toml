@@ -17,3 +17,13 @@ build-backend = "uv_build"
 
 [tool.fastapi]
 entrypoint = "backend.main:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["*.test.py"]
+addopts = "--import-mode=importlib"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
