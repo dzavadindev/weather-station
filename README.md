@@ -1,63 +1,41 @@
 # Weather Station
 
-Dashboard and API for temperature and humidity readings from [UNNI sensors](https://unni.store/products/wireless-weather-stations-0585). **Work in progress.**
+Weather Station is a self-hosted dashboard for temperature and humidity readings from compatible Oregon Scientific v3 wireless sensors. A Raspberry Pi with a CC1101 radio collects the readings; a separate server stores them and serves the dashboard.
 
-## Run locally
+## Table of contents
 
-Requires Python 3.14+, [uv](https://docs.astral.sh/uv/), Node.js, and Yarn. In separate terminals:
+- [Features](#features)
+- [Architecture and design](#architecture-and-design)
+- [Installation](#installation)
 
-```sh
-cd backend
-uv run fastapi dev
+## Features
+
+- **See how each sensor is doing.** View its average temperature and humidity over the last 24 hours, its latest reading time, and whether it reports a low battery. Give sensors recognizable names like “Living room” or “Balcony.”
+- **Explore the history.** Switch between temperature and humidity, choose a day, week, month, or all available history, and select which sensors to compare. Click, drag, or use the keyboard to inspect readings at a point in time.
+- **Bring the dashboard up to date.** The Pi can upload on a schedule (midnight and noon by default). For an immediate refresh, click **Update**. The dashboard reports how many readings it fetched or tells you there were no updates.
+
+## Architecture and design
+
+```text
+Wireless sensors → CC1101 → Pi receiver → Pi SQLite queue
+                                              ↓
+Browser ← React dashboard ← FastAPI backend ← Pi uploader
+                                  ↓
+            Pi uploader ← requests an upload 
 ```
 
-```sh
-cd frontend
-yarn install
-yarn dev
-```
+The C receiver handles the radio and writes readings locally, so collection can continue while the backend is offline. The Pi’s Python uploader sends readings in batches and removes them from the queue only after the backend acknowledges them. The backend recognizes exact retries, so retrying a batch does not add duplicate readings. Both scheduled and on-demand uploads use the same uploader, with only one run at a time.
 
-Dashboard: http://localhost:5173 · API/docs: http://localhost:8000/docs. Vite proxies `/api` during development. To enable **Update**, [configure `RPI_URL` on the backend](frontend/README.md#update-from-the-pi) and the same `COLLECTOR_TOKEN` on the backend and Pi. The frontend does not need any secrets. For demo data, run `uv run python -m backend.seed` from `backend/`.
+The backend uses SQLite for stored history. The React dashboard talks only to the backend; it never receives the shared token used between the backend and Pi. Dashboard reads, sensor renames, and requests to start an upload have no user authentication, so deploy them on a trusted network or behind access control.
 
-## Deploy with Compose
+## Installation
 
-The pull-only [`compose.yaml`](compose.yaml) uses GHCR images. Set `COLLECTOR_TOKEN` in `backend/.env` to the same secret used by the Pi, and select a released version in the **repository-root** `.env`:
+Use the component guides for prerequisites, configuration, and deployment. Start with the backend and dashboard to bring up the UI; add the Pi receiver and uploader for live readings.
 
-```sh
-cp backend/.env.example backend/.env
-chmod 600 backend/.env
-# Edit backend/.env and set COLLECTOR_TOKEN.
-```
-
-```dotenv
-# .env in the repository root
-IMAGE_TAG=v1.2.0
-```
-
-```sh
-podman compose pull
-podman compose up -d
-```
-
-Use `docker compose` instead if preferred. Private GHCR images require `podman login ghcr.io -u YOUR_GITHUB_USERNAME` (enter a token with `read:packages`); public packages do not. For a fork, set `IMAGE_REPOSITORY=ghcr.io/<owner>/<repo>` in the root `.env`.
-
-Dashboard: http://localhost:8080 · API: http://localhost:8000. Both bind to localhost by default. For Pi uploads, set `BACKEND_BIND_IP` to the host's LAN IP in the root `.env` and point the Pi's `BACKEND_URL` to that IP and port 8000. Set `FRONTEND_BIND_IP` similarly for LAN dashboard access. For on-demand uploads, set `RPI_URL` on the backend container; only the backend and Pi need `COLLECTOR_TOKEN`. Restrict dashboard access: reads, renames, and dashboard-initiated uploads are available to anyone who can reach the backend, directly or through the dashboard proxy. Plain HTTP between services exposes the upload token.
-
-SQLite persists in the Compose `backend_data` volume: `compose down` keeps it, **`compose down -v` deletes it**. Existing `backend/data/` files are not migrated automatically.
-
-## Checks and details
-
-Backend: `cd backend && uv run python -m unittest discover -s tests`. Frontend: `cd frontend && yarn test && yarn lint && yarn build`.
-
-See the [Pi receiver](rpi/receiver/README.md), [Pi uploader API](rpi/uploader/README.md), [backend](backend/README.md), and [frontend](frontend/README.md) READMEs for setup details. Planned work includes GCP deployment, AI plant-care advice, and aggregation that accounts for sensors reporting a few seconds apart.
-
-## In progress
-
-These are planned or under development, not shipped yet:
-  - GCP cloud deployment and continuous delivery (CD)
-  - AI integration for personalized plant-care advice based on historical data
-
-
-## Notes to self
-
-The sensors are not going to be sending the requests at exactly the same times, their timings are offset by an arbitrary number of seconds/milliseconds. I guess there should be a "aggregation period" of like 5-10 seconds (because the sensors send out data on ~30 second interval). I'll make a design proper in a bit. Just a thing to consider for now.
+| Component | Setup guide |
+| --- | --- |
+| Backend API and database | [Backend](backend/README.md) |
+| Web dashboard | [Frontend](frontend/README.md) |
+| Pi radio wiring and collection | [Receiver](rpi/receiver/README.md) |
+| Pi uploads | [Uploader](rpi/uploader/README.md) |
+| Pi services and upload schedule | [systemd deployment](rpi/systemd/README.md) |

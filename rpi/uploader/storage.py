@@ -29,7 +29,7 @@ def prepare_upload(path: Path, timeout: float):
         else:
             collector_id = row["value"]
 
-        # Match the C uploader's migration for older queues that kept already-acknowledged rows.
+        # Older queues tracked acknowledgements separately; remove only acknowledged rows.
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='uploaded_readings'").fetchone():
             db.execute("PRAGMA defer_foreign_keys=ON")
             db.execute("DELETE FROM readings WHERE id IN (SELECT reading_id FROM uploaded_readings)")

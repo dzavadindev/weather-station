@@ -1,8 +1,8 @@
-# Pi uploader API
+# Pi uploader setup
 
-This standalone FastAPI app uploads readings directly from the C receiver's SQLite queue. It does not execute the C uploader or require a schema change. Use Python 3.11 or later.
+## Install
 
-From `rpi/uploader/`:
+Requires Python 3.11+. From `rpi/uploader/`:
 
 ```sh
 python3 -m venv .venv
@@ -11,24 +11,26 @@ cp .conf.example .conf
 chmod 600 .conf
 ```
 
-Edit `.conf` with the backend's `BACKEND_URL`, the same `COLLECTOR_TOKEN` used by the backend, and the absolute `DATABASE_PATH` of the **existing** receiver database. If you already have a C uploader config, point `UPLOADER_CONFIG` at it instead. The service reads config at startup; restart after changes. Set `UPLOAD_TIMEOUT_SECONDS` in the process environment to override the 120-second drain deadline (1–3600 seconds).
+## Configure
+
+Edit `.conf` using plain `KEY=value` lines without quotes, shell expansion, or inline comments. Replace all example values with your deployment settings:
+
+| Setting | Value |
+| --- | --- |
+| `BACKEND_URL` | The backend’s base URL as seen from the Pi, e.g. `http://backend-host:8000`. Do not append `/api`. |
+| `COLLECTOR_TOKEN` | The same long random secret as the backend’s `COLLECTOR_TOKEN`. Use printable ASCII without spaces. |
+| `DATABASE_PATH` | Absolute path to the existing SQLite file written by the receiver. The uploader needs write access to the file and its directory. |
+
+Set `UPLOADER_CONFIG` in the process environment to use an absolute config path instead of `.conf` in the working directory. Set `UPLOAD_TIMEOUT_SECONDS` in the environment, not `.conf`, to change the upload deadline (default `120`, range `1`–`3600`). Keep the backend’s wait and any proxy timeout longer than the Pi’s deadline. Restart the API to apply changes to its file or environment.
+
+## Run
+
+Start the [receiver](../receiver/README.md#build-and-run) first so the queue database exists. From `rpi/uploader/`:
 
 ```sh
 .venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8081 --workers 1
 ```
 
-Run only one worker and one instance per queue. The receiver can continue writing while uploads run. Do **not** run the old C uploader against the same database while using this API. Restrict port `8081` to the backend host on the LAN. Plain HTTP does not protect the token in transit; use HTTPS or a VPN on untrusted networks.
+On the backend, set `RPI_URL` to a reachable address for this API, such as `http://pi-host:8081`. Restrict port `8081` to the backend and local callers. Use HTTPS or a VPN on untrusted networks. Run one worker and one uploader instance per queue.
 
-## `POST /upload`
-
-Requires `Authorization: Bearer <COLLECTOR_TOKEN>` and no request body. It registers devices, uploads batches of up to 100 and keeps checking SQLite until the queue is empty, including rows that arrive while it is running. It never keeps a SQLite transaction open while waiting for the backend. A reading is removed only after the backend acknowledges its full batch and its local row still matches what was sent. Failed batches stay queued and can be retried with the same IDs.
-
-- `200` with `{"uploaded": N}`: count of readings acknowledged and removed, including exact replays the backend already had. An empty queue reports zero.
-- `401`: missing or incorrect token; `409`: another upload is running.
-- `500`, `502` or `504`: storage failure, backend failure or timeout, respectively. The body includes `{"detail":{"error":"…","uploaded":N}}` for progress confirmed before the failure. If the calling backend times out first or disconnects, the Pi may still be working.
-
-## Scheduled uploads
-
-The existing systemd timer still runs at midnight and noon (Pi local time) and catches up after downtime. Its one-shot service reads the token from the same `.conf` and sends `POST http://127.0.0.1:8081/upload`; it does not run another uploader. If an on-demand upload is already draining the queue, the scheduled request logs that it was skipped and exits successfully.
-
-See [deployment](DEPLOY.md) for systemd and cutover instructions. Run tests with `PYTHONPATH=. .venv/bin/python tests/upload.test.py -v` from this directory.
+To request a test upload locally, run `.venv/bin/python -m scheduled_upload` from a second shell with the same config and environment. It calls the running API on `127.0.0.1:8081`. For unattended operation and scheduling, use the [systemd deployment guide](../systemd/README.md).

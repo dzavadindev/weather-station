@@ -1,7 +1,7 @@
 [Unit]
 Description=Request a scheduled upload from the local weather station uploader API
-Requires=uploader-trigger.service
-After=uploader-trigger.service
+Requires=weather-station-server.service
+After=weather-station-server.service
 
 [Service]
 Type=oneshot
