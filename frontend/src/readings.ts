@@ -32,14 +32,19 @@ export function toggleSelectedSource(selectedIds: string[] | null, sources: Sour
 
 export function groupSources(readings: Reading[], sensors: Sensor[]): Source[] {
   const grouped = new Map<string, Source>()
-  const names = new Map(sensors.map((sensor) => [sensor.uuid, sensor.description]))
+  // The catalog is in registration order, including sensors outside the selected time range.
+  const catalog = new Map(sensors.map((sensor, index) => [sensor.uuid, {
+    name: sensor.description,
+    color: sensorColors[index % sensorColors.length],
+  }]))
   for (const reading of readings) {
     const id = reading.uuid
     if (!grouped.has(id)) {
+      const sensor = catalog.get(id)
       grouped.set(id, {
         id,
-        name: names.get(id) ?? `Sensor ${id}`,
-        color: sensorColors[grouped.size % sensorColors.length],
+        name: sensor?.name ?? `Sensor ${id}`,
+        color: sensor?.color ?? 'var(--color-text-muted)',
         readings: [],
       })
     }

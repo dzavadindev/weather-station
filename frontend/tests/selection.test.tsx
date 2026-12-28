@@ -220,6 +220,49 @@ test('Overview handles a station without registered sensors', async () => {
   expect(within(overview).queryAllByRole('radio')).toHaveLength(0)
 })
 
+test('sensor colors stay fixed across all time ranges as sensors appear and readings reorder', async () => {
+  const get = fetch
+  const older = (reading: typeof readings[number], days: number) => ({
+    ...reading, timestamp: reading.timestamp - days * 86_400_000,
+  })
+  const readingsByUrl = new Map([
+    ['/api/collector/readings?period=day', [readings[1]]],
+    ['/api/collector/readings?period=week', [older(readings[0], 2), readings[1]]],
+    ['/api/collector/readings?period=month', [older(readings[1], 10), older(readings[0], 2), readings[1]]],
+    ['/api/collector/readings?period=all', [older(readings[0], 40), older(readings[1], 10), older(readings[0], 2), readings[1]]],
+  ])
+  vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+    const history = readingsByUrl.get(url)
+    return history ? Promise.resolve({ ok: true, json: async () => history }) : get(url, options)
+  }))
+  const user = userEvent.setup()
+  render(<App />)
+
+  const legendItem = (name: string) => screen.findByRole('button', { name: `${name}, selected` })
+  const colorOf = (item: HTMLElement) => item.style.getPropertyValue('--source-color')
+  const balconyColor = colorOf(await legendItem('Balcony'))
+  expect(balconyColor).not.toBe('')
+  expect(screen.queryByRole('button', { name: 'Bathroom, selected' })).not.toBeInTheDocument()
+
+  let bathroomColor: string | undefined
+  for (const range of ['Week', 'Month', 'All time']) {
+    await user.click(screen.getByRole('button', { name: range, exact: true }))
+    const bathroom = await legendItem('Bathroom')
+    bathroomColor ??= colorOf(bathroom)
+    expect(bathroomColor).not.toBe(balconyColor)
+    expect(colorOf(bathroom)).toBe(bathroomColor)
+    expect(colorOf(await legendItem('Balcony'))).toBe(balconyColor)
+    expect(Array.from(lines(), (line) => line.getAttribute('stroke'))).toEqual(
+      expect.arrayContaining([balconyColor, bathroomColor]),
+    )
+  }
+
+  await user.click(screen.getByRole('button', { name: 'Day', exact: true }))
+  expect(colorOf(await legendItem('Balcony'))).toBe(balconyColor)
+  expect(lines()).toHaveLength(1)
+  expect(lines()[0]).toHaveAttribute('stroke', balconyColor)
+})
+
 test('both sensors are selected by default and both readings appear when a time is picked', async () => {
   const user = await loadDashboard()
   expect(lines()[0]).not.toHaveClass('dimmed')

@@ -16,7 +16,7 @@ function App() {
   const [requestTime, setRequestTime] = useState(() => Date.now())
   const [retry, setRetry] = useState(0)
   const { readings, sensors, rename, sensorsLoading, sensorsError, daySummaries, dayError, dayLoading, loading, error } = useReadings(period, requestTime, retry)
-  const sources = useMemo(() => groupSources(readings, sensors), [readings, sensors])
+  const sources = useMemo(() => sensorsLoading ? [] : groupSources(readings, sensors), [readings, sensors, sensorsLoading])
   const activeIds = selectedSourceIds(selectedIds, sources)
 
   function changePeriod(next: Period) {
@@ -42,7 +42,7 @@ function App() {
       <ChartPanel metric={metric} onMetricChange={setMetric} period={period} onPeriodChange={changePeriod}
         requestTime={requestTime} readings={readings} sources={sources} selectedIds={activeIds}
         onToggleSensor={toggleSensor} selectedTime={selectedTime} onSelectTime={setSelectedTime}
-        loading={loading} error={error} onRetry={retryRequest} onUpdated={retryRequest} />
+        loading={loading || sensorsLoading} error={error} onRetry={retryRequest} onUpdated={retryRequest} />
       <SelectedReadings selectedTime={selectedTime} sources={sources} selectedIds={activeIds} />
       <footer><span>fieldnote<span className="brand-dot">.</span></span><span>Small details. Better understanding.</span></footer>
     </main>
