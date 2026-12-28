@@ -13,6 +13,14 @@ yarn dev
 
 Vite proxies `/api` requests to the backend. For a container deployment, see the [root Compose guide](../README.md#docker-compose): Nginx serves the compiled dashboard and proxies `/api` to the backend service. Run `yarn test` for Vitest + React Testing Library interaction tests, and `yarn build` and `yarn lint` for production and lint checks.
 
+## Update from the Pi
+
+**Update**, next to **The bigger picture.**, sends an unauthenticated `POST /api/collector/upload` to the backend. The frontend doesn't need a token or an environment file. Set `RPI_URL` on the [backend](../backend/README.md#request-an-upload) and keep the same `COLLECTOR_TOKEN` on the backend and Pi. The token authenticates only communication between those services.
+
+Anyone who can reach the backend trigger route, directly or through the dashboard, can request an upload. Keep the route on a trusted network or restrict access at a proxy if needed.
+
+After a successful upload, the dashboard shows **No updates** or **Fetched N records** and reloads its readings. Scheduled uploads are unchanged.
+
 ## Code organization
 
 - `src/consts.ts` defines reading types, metrics, time ranges, plot dimensions, and sensor color theme references.

@@ -34,6 +34,42 @@
   margin: 0;
 }
 
+.section-title,
+.chart-update {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.chart-update {
+  color: var(--color-control-strong);
+  font-size: var(--font-size-sm);
+
+  button {
+    padding: 7px 12px;
+    border: var(--border-badge);
+    border-radius: var(--radius-button);
+    background: var(--color-control-bg);
+    color: inherit;
+    font-weight: var(--font-weight-bold);
+
+    &:enabled:hover {
+      background: var(--color-brand-mark-bg);
+    }
+
+    &:disabled {
+      opacity: .6;
+      cursor: default;
+    }
+  }
+
+}
+
+.chart-update-status {
+  font-weight: var(--font-weight-medium);
+}
+
 .chart-card {
   background: var(--color-surface);
   border: var(--border-card);

@@ -5,6 +5,7 @@ import { ChartPlot } from './ChartPlot'
 import { MetricTabs } from './MetricTabs'
 import { SectionHeading } from './SectionHeading'
 import { SensorLegend } from './SensorLegend'
+import { UpdateReadings } from './UpdateReadings'
 
 type Props = {
   metric: Metric
@@ -21,9 +22,10 @@ type Props = {
   loading: boolean
   error: string | null
   onRetry: () => void
+  onUpdated: () => void
 }
 
-export function ChartPanel({ metric, onMetricChange, period, onPeriodChange, requestTime, readings, sources, selectedIds, onToggleSensor, selectedTime, onSelectTime, loading, error, onRetry }: Props) {
+export function ChartPanel({ metric, onMetricChange, period, onPeriodChange, requestTime, readings, sources, selectedIds, onToggleSensor, selectedTime, onSelectTime, loading, error, onRetry, onUpdated }: Props) {
   const duration = periods.find((item) => item.id === period)!.duration
   // Fixed windows end at requestTime; "all" spans the first through last available reading.
   const start = duration ? requestTime - duration : (readings[0]?.timestamp ?? requestTime - 86_400_000)
@@ -33,7 +35,8 @@ export function ChartPanel({ metric, onMetricChange, period, onPeriodChange, req
   return (
     <section className="explore" aria-labelledby="explore-title">
       <SectionHeading eyebrow="EXPLORE THE DATA" title="The bigger picture"
-        description="Trace the changes. Find the patterns." id="explore-title" />
+        description="Trace the changes. Find the patterns." id="explore-title"
+        action={<UpdateReadings onUpdated={onUpdated} />} />
       <div className="chart-card">
         <div className="chart-header">
           <div>

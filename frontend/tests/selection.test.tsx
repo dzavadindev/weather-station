@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom/vitest'
 import App from '../src/App'
@@ -124,6 +124,60 @@ test('failed rename keeps the old name and shows an error', async () => {
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not rename sensor (500)')
   expect(screen.getByRole('radio', { name: 'Bathroom' })).toBeChecked()
+})
+
+test('Update requests a handoff without a browser token and reloads the chart and summaries', async () => {
+  const get = fetch
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { finish = resolve })
+  const requests = vi.fn((url: string, options?: RequestInit) => options?.method === 'POST' ? pending : get(url, options))
+  vi.stubGlobal('fetch', requests)
+  const user = await loadDashboard()
+  const explore = screen.getByRole('region', { name: 'The bigger picture.' })
+  const update = within(explore).getByRole('button', { name: 'Update' })
+  await user.click(update)
+  expect(update).toBeDisabled()
+  expect(within(explore).getByText('Checking the Pi…')).toBeInTheDocument()
+  expect(requests).toHaveBeenCalledWith('/api/collector/upload', { method: 'POST', redirect: 'error' })
+  finish(new Response(JSON.stringify({ uploaded: 12 })))
+  expect(await within(explore).findByText('Fetched 12 records')).toBeInTheDocument()
+  expect(within(explore).queryByLabelText('Update token')).not.toBeInTheDocument()
+  await waitFor(() => {
+    for (const path of ['/api/collector/devices', '/api/collector/readings?period=day', '/api/collector/readings/today']) {
+      expect(requests.mock.calls.filter(([url]) => url === path)).toHaveLength(2)
+    }
+  })
+})
+
+test('Update reports no updates for an empty queue, not for a failed request', async () => {
+  const get = fetch
+  const upload = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ uploaded: 0 })))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+  vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) =>
+    options?.method === 'POST' ? upload() : get(url, options),
+  ))
+  const user = await loadDashboard()
+  const update = screen.getByRole('button', { name: 'Update' })
+  await user.click(update)
+  expect(await screen.findByText('No updates')).toBeInTheDocument()
+  await user.click(update)
+  expect(await screen.findByText('An update is already running.')).toBeInTheDocument()
+  expect(screen.queryByText('No updates')).not.toBeInTheDocument()
+  expect(upload).toHaveBeenCalledTimes(2)
+})
+
+test('Update reports missing backend configuration without asking for a token', async () => {
+  const get = fetch
+  vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) =>
+    options?.method === 'POST' ? Promise.resolve(new Response(null, { status: 503 })) : get(url, options),
+  ))
+  const user = await loadDashboard()
+  const update = screen.getByRole('button', { name: 'Update' })
+  await user.click(update)
+  expect(await screen.findByText('Update is not configured.')).toBeInTheDocument()
+  expect(screen.queryByLabelText('Update token')).not.toBeInTheDocument()
+  expect(update).toBeEnabled()
 })
 
 test('rename handle rolls the panel open and closed without submitting', async () => {

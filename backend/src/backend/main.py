@@ -17,20 +17,26 @@ from backend.database import connect
 app = FastAPI()
 
 
-def require_collector_token(authorization: Annotated[str | None, Header()] = None):
+def collector_settings() -> dict[str, str]:
     try:
         settings = load_settings()
     except ConfigError as exc:
         raise HTTPException(status_code=503, detail="Collector configuration is invalid.") from exc
-    token = settings.get("COLLECTOR_TOKEN")
-    if not token:
+    if not settings.get("COLLECTOR_TOKEN"):
         raise HTTPException(status_code=503, detail="Collector authentication is not configured.")
+    return settings
+
+
+def require_collector_token(
+    settings: Annotated[dict[str, str], Depends(collector_settings)],
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    token = settings["COLLECTOR_TOKEN"]
     if not authorization or not compare_digest(authorization.encode(), f"Bearer {token}".encode()):
         raise HTTPException(
             status_code=401, detail="Invalid collector credentials.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return settings
 
 
 class CollectorDevice(BaseModel):
@@ -378,7 +384,7 @@ class UploadFailure(UploadResult):
 
 @app.post("/api/collector/upload", response_model=UploadResult)
 async def trigger_upload(
-    settings: Annotated[dict[str, str], Depends(require_collector_token)],
+    settings: Annotated[dict[str, str], Depends(collector_settings)],
     timeout_seconds: Annotated[int, Query(ge=1, le=3660)] = 135,
 ):
     """Ask the Pi to drain its queue and wait for the confirmed upload count."""

@@ -42,7 +42,7 @@ function App() {
       <ChartPanel metric={metric} onMetricChange={setMetric} period={period} onPeriodChange={changePeriod}
         requestTime={requestTime} readings={readings} sources={sources} selectedIds={activeIds}
         onToggleSensor={toggleSensor} selectedTime={selectedTime} onSelectTime={setSelectedTime}
-        loading={loading} error={error} onRetry={retryRequest} />
+        loading={loading} error={error} onRetry={retryRequest} onUpdated={retryRequest} />
       <SelectedReadings selectedTime={selectedTime} sources={sources} selectedIds={activeIds} />
       <footer><span>fieldnote<span className="brand-dot">.</span></span><span>Small details. Better understanding.</span></footer>
     </main>

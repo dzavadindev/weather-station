@@ -1,5 +1,29 @@
 import type { DaySummary, Period, Reading, Sensor } from './consts'
 
+export class UploadRequestError extends Error {
+  readonly status: number
+
+  constructor(status: number) {
+    super(`Upload request failed (${status})`)
+    this.status = status
+  }
+}
+
+export async function requestUpload(): Promise<number> {
+  const response = await fetch('/api/collector/upload', {
+    method: 'POST',
+
+    redirect: 'error',
+  })
+  if (!response.ok) throw new UploadRequestError(response.status)
+  const result: { uploaded?: unknown } | null = await response.json()
+  const uploaded = result?.uploaded
+  if (typeof uploaded !== 'number' || !Number.isSafeInteger(uploaded) || uploaded < 0) {
+    throw new Error('Invalid upload count')
+  }
+  return uploaded
+}
+
 export async function fetchSensors(signal: AbortSignal): Promise<Sensor[]> {
   const response = await fetch('/api/collector/devices', { signal })
   if (!response.ok) throw new Error(`Request failed (${response.status})`)
